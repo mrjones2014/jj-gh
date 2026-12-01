@@ -94,6 +94,27 @@ cargo binstall jj-gh
 </details>
 
 <details>
+<summary>With mise</summary>
+
+Via the [github backend](https://mise.jdx.dev/dev-tools/backends/github.html):
+
+```sh
+mise use --global 'github:mrjones2014/jj-gh[version_prefix=jj-gh-v]@latest'
+```
+
+Via the cargo backend:
+
+```sh
+# If you already have a rust toolchain
+mise use --global cargo:jj-gh@latest
+
+# Otherwise you will need
+mise use --global rust@stable cargo:jj-gh@latest
+```
+
+</details>
+
+<details>
 <summary>From crates.io</summary>
 
 Requires a Rust toolchain:
