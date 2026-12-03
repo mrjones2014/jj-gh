@@ -188,7 +188,7 @@ pub async fn interactive(argv: &[&str], env: &[(&str, &str)]) -> Result<()> {
         use std::process::Stdio;
 
         command
-            .envs(envs.iter().copied())
+            .envs(env.iter().copied())
             .stdin(Stdio::from(stdin))
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
