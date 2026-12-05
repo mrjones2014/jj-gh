@@ -3699,9 +3699,11 @@ interface EnterpriseAuditEntryData @docsCategory(name: "enterprise-admin") {
 type EnterpriseBillingInfo @docsCategory(name: "enterprise-admin") {
     allLicensableUsersCount: Int!
     assetPacks: Int! @deprecated(reason: "LFS data packs have been removed. Always returns 0.")
-    bandwidthQuota: Float! @deprecated(reason: "Quotas based on LFS data packs have been removed. May return 0.")
-    bandwidthUsage: Float! @deprecated(reason: "LFS bandwidth usage is now reported through the REST API. May return 0.")
-    bandwidthUsagePercentage: Int! @deprecated(reason: "Quotas based on LFS data packs have been removed. May return 0.")
+    bandwidthQuota: Float! @deprecated(reason: "Quotas based on LFS data packs have been removed. Always returns 0.")
+    bandwidthUsage: Float!
+    @deprecated(reason: "LFS bandwidth usage is now reported through the REST API. Always returns 0.")
+    bandwidthUsagePercentage: Int!
+    @deprecated(reason: "Quotas based on LFS data packs have been removed. Always returns 0.")
     storageQuota: Float!
     storageUsage: Float!
     storageUsagePercentage: Int!
@@ -16839,6 +16841,7 @@ enum RepositoryRuleType {
     SECRET_SCANNING
     TAG
     TAG_NAME_PATTERN
+    UNKNOWN
     UPDATE
     WORKFLOWS
     WORKFLOW_UPDATES
