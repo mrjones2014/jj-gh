@@ -33,7 +33,7 @@ clap_complete = "4"
 clap_complete_nushell = "4"
 crossterm = "0.29"
 figment = { version = "0.10", features = ["toml"] }
-flexi_logger = { version = "0.31", default-features = false, features = [
+flexi_logger = { version = "0.32", default-features = false, features = [
   "colors",
 ] }
 gix = { version = "0", default-features = false, features = ["blocking-http-transport-reqwest-native-tls", "blocking-network-client", "max-performance", "sha1"] }
