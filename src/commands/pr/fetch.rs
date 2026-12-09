@@ -427,6 +427,7 @@ mod tests {
             _node_id: &str,
             _method: crate::config::AutoMergeMethod,
             _: bool,
+            _: Option<&str>,
         ) -> Result<()> {
             unimplemented!("fetch does not call enable_auto_merge")
         }

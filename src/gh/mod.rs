@@ -144,9 +144,31 @@ pub struct PrCreated {
     pub html_url: String,
     /// GraphQL node ID for the PR. Needed to enable auto-merge.
     pub node_id: String,
+    /// In GraphQL this is called `headRefOid`. Passed as `expectedHeadOid`
+    /// when enabling auto-merge so a concurrent push is rejected.
+    pub head_sha: String,
     /// True when the PR's base branch has a merge queue. See
     /// [`PrDetails::base_has_merge_queue`].
     pub base_has_merge_queue: bool,
+}
+
+/// Error returned by [`Gh::enable_auto_merge`] when GitHub rejects the
+/// mutation because the PR's head commit moved since `expected_head_oid` was
+/// fetched.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "PR head commit changed from expected `{expected_head_oid}` before auto-merge could be enabled; inspect the updated PR and retry"
+)]
+pub struct AutoMergeHeadMismatch {
+    pub expected_head_oid: String,
+}
+
+/// Returns `true` if `err` (or any cause in its chain) is an
+/// [`AutoMergeHeadMismatch`].
+#[must_use]
+pub fn is_auto_merge_head_mismatch(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(<dyn std::error::Error + 'static>::is::<AutoMergeHeadMismatch>)
 }
 
 /// Top-level state of a workflow run from the Actions API.
@@ -333,18 +355,25 @@ pub trait Gh {
     /// below it in its GitHub stack; a whole-stack merge needs the stack's
     /// actual top PR here.
     ///
+    /// When `expected_head_oid` is `Some`, GitHub rejects the mutation if this
+    /// PR's head commit moved since it was fetched. With `include_stack`,
+    /// GitHub checks only the head of `pr_node_id`, not every PR in the stack.
+    ///
     /// # Errors
     ///
-    /// Propagates API errors. Common failures: the repo does not have
-    /// auto-merge enabled, required branch protections are missing, or the PR
-    /// is already mergeable. A base branch with a merge queue also fails;
-    /// callers can check [`PrDetails::base_has_merge_queue`] /
+    /// Returns [`AutoMergeHeadMismatch`] when `expected_head_oid` does not
+    /// match the PR's current head on GitHub. Propagates other API errors.
+    /// Common failures: the repo does not have auto-merge enabled, required
+    /// branch protections are missing, or the PR is already mergeable. A base
+    /// branch with a merge queue also fails; callers can check
+    /// [`PrDetails::base_has_merge_queue`] /
     /// [`PrCreated::base_has_merge_queue`] to add a hint.
     async fn enable_auto_merge(
         &self,
         pr_node_id: &str,
         method: AutoMergeMethod,
         include_stack: bool,
+        expected_head_oid: Option<&str>,
     ) -> Result<()>;
 
     /// Fetch open PRs with head commit SHA and CI status, scoped to the given

@@ -172,6 +172,9 @@ pub async fn apply_frontmatter_diff<G: Gh>(
     )
     .await
     {
+        if crate::gh::is_auto_merge_head_mismatch(&err) {
+            return Err(err);
+        }
         logging::warn!("Failed to enable auto-merge!");
         if ctx.auto_merge_pr.base_has_merge_queue {
             logging::warn!(
@@ -180,7 +183,7 @@ pub async fn apply_frontmatter_diff<G: Gh>(
                 the API for repositories with merge queues enabled."
             );
         }
-        logging::error!("{err}");
+        logging::error!("{err:#}");
     }
 
     Ok(())
@@ -252,5 +255,289 @@ mod tests {
     #[test]
     fn none_when_all_empty() {
         assert_eq!(resolve(None, None), None);
+    }
+
+    type EnabledCall = (String, crate::config::AutoMergeMethod, bool, Option<String>);
+
+    struct FakeGh {
+        expected_head: Option<String>,
+        generic_error: Option<String>,
+        enabled: std::sync::Mutex<Vec<EnabledCall>>,
+    }
+
+    impl FakeGh {
+        fn new(expected_head: Option<&str>) -> Self {
+            Self {
+                expected_head: expected_head.map(str::to_string),
+                generic_error: None,
+                enabled: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn with_generic_error(mut self, message: &str) -> Self {
+            self.generic_error = Some(message.into());
+            self
+        }
+    }
+
+    impl Gh for FakeGh {
+        async fn find_open_pr(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Option<crate::gh::PrSummary>> {
+            unimplemented!()
+        }
+        async fn lookup_base(&self, _: &str, _: &str, _: &str) -> Result<crate::gh::BaseLookup> {
+            unimplemented!()
+        }
+        async fn create_pr(&self, _: crate::gh::CreatePrRequest) -> Result<crate::gh::PrCreated> {
+            unimplemented!()
+        }
+        fn add_reviewers(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: Vec<Reviewer>,
+        ) -> impl Future<Output = Result<()>> {
+            std::future::ready(Ok(()))
+        }
+        fn remove_reviewers(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: Vec<Reviewer>,
+        ) -> impl Future<Output = Result<()>> {
+            std::future::ready(Ok(()))
+        }
+        fn add_labels(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: &[String],
+        ) -> impl Future<Output = Result<()>> {
+            std::future::ready(Ok(()))
+        }
+        fn remove_labels(&self, _: &str, _: &[String]) -> impl Future<Output = Result<()>> {
+            std::future::ready(Ok(()))
+        }
+        fn update_pr(&self, _: UpdatePr) -> impl Future<Output = Result<()>> {
+            std::future::ready(Ok(()))
+        }
+        fn set_draft(&self, _: &str, _: bool) -> impl Future<Output = Result<()>> {
+            std::future::ready(Ok(()))
+        }
+        fn disable_auto_merge(&self, _: &str, _: bool) -> impl Future<Output = Result<()>> {
+            std::future::ready(Ok(()))
+        }
+        async fn get_pr(&self, _: &str, _: &str, _: u64) -> Result<crate::gh::PrDetails> {
+            unimplemented!()
+        }
+        async fn get_pr_diff(&self, _: &str, _: &str, _: u64) -> Result<String> {
+            unimplemented!()
+        }
+        fn enable_auto_merge(
+            &self,
+            pr_node_id: &str,
+            method: crate::config::AutoMergeMethod,
+            include_stack: bool,
+            expected_head_oid: Option<&str>,
+        ) -> impl Future<Output = Result<()>> {
+            self.enabled.lock().unwrap().push((
+                pr_node_id.to_string(),
+                method,
+                include_stack,
+                expected_head_oid.map(str::to_string),
+            ));
+            let result = if let Some(msg) = &self.generic_error {
+                Err(anyhow!("{msg}"))
+            } else if let (Some(current), Some(expected)) =
+                (self.expected_head.as_deref(), expected_head_oid)
+                && current != expected
+            {
+                Err(crate::gh::AutoMergeHeadMismatch {
+                    expected_head_oid: expected.to_string(),
+                }
+                .into())
+            } else {
+                Ok(())
+            };
+            std::future::ready(result)
+        }
+        async fn local_pulls(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Result<Vec<crate::gh::PrWithCiStatus>> {
+            unimplemented!()
+        }
+        async fn list_workflow_runs_for_sha(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::gh::WorkflowRun>> {
+            unimplemented!()
+        }
+        async fn list_jobs_for_run(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+        ) -> Result<Vec<crate::gh::WorkflowJob>> {
+            unimplemented!()
+        }
+        async fn cancel_workflow_run(&self, _: &str, _: &str, _: u64) -> Result<()> {
+            unimplemented!()
+        }
+        async fn rerun_workflow_run(&self, _: &str, _: &str, _: u64) -> Result<()> {
+            unimplemented!()
+        }
+        async fn rerun_failed_jobs(&self, _: &str, _: &str, _: u64) -> Result<()> {
+            unimplemented!()
+        }
+        async fn create_stack(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[u64],
+        ) -> Result<crate::gh::PullRequestStack> {
+            unimplemented!()
+        }
+        async fn append_to_stack(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: &[u64],
+        ) -> Result<crate::gh::PullRequestStack> {
+            unimplemented!()
+        }
+        async fn unstack_prs(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+        ) -> Result<Option<crate::gh::PullRequestStack>> {
+            unimplemented!()
+        }
+        async fn list_stacks(&self, _: &str, _: &str) -> Result<Vec<crate::gh::PullRequestStack>> {
+            unimplemented!()
+        }
+        async fn get_stack(&self, _: &str, _: &str, _: u64) -> Result<crate::gh::PullRequestStack> {
+            unimplemented!()
+        }
+    }
+
+    fn edit_frontmatter(auto_merge: AutoMergeMode) -> Frontmatter {
+        Frontmatter {
+            title: "PR title".into(),
+            base: "main".into(),
+            labels: vec![],
+            reviewers: vec![],
+            draft: false,
+            auto_merge: Some(auto_merge),
+            auto_merge_method: crate::config::AutoMergeMethod::Squash,
+            auto_merge_comment: None,
+        }
+    }
+
+    fn edit_target(head_sha: Option<&str>) -> AutoMergeTarget {
+        AutoMergeTarget {
+            number: 42,
+            graphql_node_id: "node-42".into(),
+            html_url: "https://github.com/o/r/pull/42".into(),
+            head_sha: head_sha.map(str::to_string),
+            base_has_merge_queue: false,
+            stack_number: None,
+            auto_merge_request: None,
+            stack_auto_merge_request: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn apply_frontmatter_diff_passes_fetched_head_oid_when_enabling_auto_merge() {
+        let gh = FakeGh::new(Some("sha-42"));
+        let target = remote::target("git@github.com:o/r.git", None).unwrap();
+        let ctx = ApplyChangesCtx {
+            owner: &target.owner,
+            repo: &target.repo,
+            pr_number: 42,
+            pr_node_id: "node-42",
+            before_label_ids: HashMap::new(),
+            auto_merge_target: &target,
+            auto_merge_pr: edit_target(Some("sha-42")),
+            auto_merge_before: Some(AutoMergeMode::False),
+        };
+        let before = edit_frontmatter(AutoMergeMode::False);
+        let after = edit_frontmatter(AutoMergeMode::Below);
+
+        apply_frontmatter_diff(&gh, &ctx, &before, "body", &after, "body")
+            .await
+            .expect("matching head OID should succeed");
+
+        assert_eq!(
+            *gh.enabled.lock().unwrap(),
+            vec![(
+                "node-42".into(),
+                crate::config::AutoMergeMethod::Squash,
+                false,
+                Some("sha-42".into()),
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_frontmatter_diff_surfaces_stale_head_oid_error() {
+        let gh = FakeGh::new(Some("sha-42-updated"));
+        let target = remote::target("git@github.com:o/r.git", None).unwrap();
+        let ctx = ApplyChangesCtx {
+            owner: &target.owner,
+            repo: &target.repo,
+            pr_number: 42,
+            pr_node_id: "node-42",
+            before_label_ids: HashMap::new(),
+            auto_merge_target: &target,
+            auto_merge_pr: edit_target(Some("sha-42-stale")),
+            auto_merge_before: Some(AutoMergeMode::False),
+        };
+        let before = edit_frontmatter(AutoMergeMode::False);
+        let after = edit_frontmatter(AutoMergeMode::Below);
+
+        let err = apply_frontmatter_diff(&gh, &ctx, &before, "body", &after, "body")
+            .await
+            .expect_err("stale head OID should fail the edit");
+        assert!(crate::gh::is_auto_merge_head_mismatch(&err));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("sha-42-stale"), "msg: {msg}");
+        assert!(msg.contains("changed"), "msg: {msg}");
+    }
+
+    #[tokio::test]
+    async fn apply_frontmatter_diff_keeps_soft_warning_for_non_mismatch_auto_merge_errors() {
+        let gh = FakeGh::new(Some("sha-42")).with_generic_error("merge queue unsupported");
+        let target = remote::target("git@github.com:o/r.git", None).unwrap();
+        let ctx = ApplyChangesCtx {
+            owner: &target.owner,
+            repo: &target.repo,
+            pr_number: 42,
+            pr_node_id: "node-42",
+            before_label_ids: HashMap::new(),
+            auto_merge_target: &target,
+            auto_merge_pr: edit_target(Some("sha-42")),
+            auto_merge_before: Some(AutoMergeMode::False),
+        };
+        let before = edit_frontmatter(AutoMergeMode::False);
+        let after = edit_frontmatter(AutoMergeMode::Below);
+
+        apply_frontmatter_diff(&gh, &ctx, &before, "body", &after, "body")
+            .await
+            .expect("non-mismatch auto-merge errors remain non-fatal in editor flow");
     }
 }

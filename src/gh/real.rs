@@ -3,8 +3,9 @@
 use crate::{
     config::AutoMergeMethod,
     gh::{
-        BaseLookup, CreatePrRequest, Gh, Label, PrCreated, PrDetails, PrSummary, PullRequestStack,
-        Reviewer, UpdatePr, WorkflowJob, WorkflowRun, WorkflowRunConclusion, WorkflowRunStatus,
+        AutoMergeHeadMismatch, BaseLookup, CreatePrRequest, Gh, Label, PrCreated, PrDetails,
+        PrSummary, PullRequestStack, Reviewer, UpdatePr, WorkflowJob, WorkflowRun,
+        WorkflowRunConclusion, WorkflowRunStatus,
         queries::{
             ConvertToDraftInternal, ConvertToDraftResponseData, ConvertToDraftVariables,
             CreatePrInternal, CreatePrResponseData, CreatePrVariables, DisableAutoMergeInternal,
@@ -148,6 +149,7 @@ impl Gh for OctocrabGh {
             number: u64::try_from(pr.number).context("PR number out of range")?,
             html_url: pr.url,
             node_id: pr.id,
+            head_sha: pr.head_ref_oid,
             base_has_merge_queue: pr.merge_queue.is_some(),
         })
     }
@@ -335,19 +337,20 @@ impl Gh for OctocrabGh {
         pr_node_id: &str,
         method: AutoMergeMethod,
         include_stack: bool,
+        expected_head_oid: Option<&str>,
     ) -> Result<()> {
         let _status = crate::ui::status::push("Enabling auto-merge");
         let vars = EnableAutoMergeVariables {
             pr_id: pr_node_id.to_string(),
             method: to_graphql_method(method),
             include_stack,
+            expected_head_oid: expected_head_oid.map(str::to_string),
         };
         let body = EnableAutoMergeInternal::build_query(vars);
         self.octo
             .graphql::<EnableAutoMergeResponseData>(&body)
             .await
-            .map_err(humanize)
-            .context("enabling auto-merge")?;
+            .map_err(|e| map_auto_merge_error(e, expected_head_oid))?;
         Ok(())
     }
 
@@ -816,6 +819,48 @@ fn humanize(e: octocrab::Error) -> anyhow::Error {
     }
 }
 
+/// Map errors from `enablePullRequestAutoMerge`, translating GraphQL
+/// `expectedHeadOid` mismatches into an actionable [`AutoMergeHeadMismatch`].
+fn map_auto_merge_error(e: octocrab::Error, expected_head_oid: Option<&str>) -> anyhow::Error {
+    if let Some(expected_head_oid) = expected_head_oid
+        && is_head_oid_mismatch_error(&e)
+    {
+        return AutoMergeHeadMismatch {
+            expected_head_oid: expected_head_oid.to_string(),
+        }
+        .into();
+    }
+    humanize(e).context("enabling auto-merge")
+}
+
+fn is_head_oid_mismatch_error(e: &octocrab::Error) -> bool {
+    match e {
+        octocrab::Error::Graphql { source, .. } => source
+            .0
+            .iter()
+            .any(|err| is_head_oid_mismatch_message(&err.message)),
+        octocrab::Error::GitHub { source, .. } => is_head_oid_mismatch_message(&source.message),
+        _ => false,
+    }
+}
+
+fn is_head_oid_mismatch_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    let mentions_expected_head_oid =
+        lower.contains("expected head oid") || lower.contains("expectedheadoid");
+    let mentions_mismatch = lower.contains("match")
+        || lower.contains("modified")
+        || lower.contains("changed")
+        || lower.contains("stale");
+
+    (mentions_expected_head_oid && mentions_mismatch)
+        || lower.contains("head branch was modified")
+        || lower.contains("head oid does not match")
+        || lower.contains("head sha does not match")
+        || lower.contains("head commit does not match")
+        || lower.contains("expected branch to point to")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,5 +987,88 @@ mod tests {
         assert_eq!(jobs[0].conclusion, Some(WorkflowRunConclusion::Other));
         assert_eq!(jobs[1].id, 2);
         assert_eq!(jobs[1].conclusion, None);
+    }
+
+    fn graphql_error(message: &str) -> octocrab::Error {
+        octocrab::Error::Graphql {
+            source: vec![octocrab::GraphqlError {
+                message: message.into(),
+                locations: None,
+                path: None,
+                extensions: None,
+            }]
+            .into(),
+            backtrace: std::backtrace::Backtrace::disabled(),
+        }
+    }
+
+    #[test]
+    fn head_oid_mismatch_matches_github_error_messages() {
+        for message in [
+            "expected head oid does not match the current head oid",
+            "Failed to add PR: expected head oid does not match current head oid",
+            "Expected head OID deadbeef does not match current head OID cafebabe",
+            "Head branch was modified. Review and try the merge again.",
+            "expectedHeadOid does not match the pull request head",
+            "Pull request head oid does not match expected",
+            "Expected branch to point to \"deadbeef\" but it did not.",
+        ] {
+            assert!(
+                is_head_oid_mismatch_message(message),
+                "expected mismatch detection for: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn head_oid_mismatch_ignores_unrelated_graphql_errors() {
+        for message in [
+            "Pull request Auto merge is not allowed for this repository",
+            "Pull request is in clean status",
+            "Pull request Protected branch rules not configured for this branch",
+            "Head branch is out of date. Review and try the merge again.",
+            "Variable $expectedHeadOid of type GitObjectID was provided invalid value",
+            "Merge queue is enabled for this branch",
+        ] {
+            assert!(
+                !is_head_oid_mismatch_message(message),
+                "unexpected mismatch detection for: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn map_auto_merge_error_translates_head_mismatch_when_oid_expected() {
+        let err = map_auto_merge_error(
+            graphql_error("expected head oid does not match the current head oid"),
+            Some("deadbeef"),
+        );
+        assert!(crate::gh::is_auto_merge_head_mismatch(&err));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("deadbeef"), "msg: {msg}");
+        assert!(msg.contains("changed"), "msg: {msg}");
+        assert!(msg.contains("retry"), "msg: {msg}");
+    }
+
+    #[test]
+    fn map_auto_merge_error_preserves_other_errors_and_omitted_oid() {
+        let omitted = map_auto_merge_error(
+            graphql_error("expected head oid does not match the current head oid"),
+            None,
+        );
+        assert!(!crate::gh::is_auto_merge_head_mismatch(&omitted));
+        assert!(format!("{omitted:#}").contains("enabling auto-merge"));
+
+        let unrelated = map_auto_merge_error(
+            graphql_error("Pull request Auto merge is not allowed for this repository"),
+            Some("deadbeef"),
+        );
+        assert!(!crate::gh::is_auto_merge_head_mismatch(&unrelated));
+        let msg = format!("{unrelated:#}");
+        assert!(msg.contains("enabling auto-merge"), "msg: {msg}");
+        assert!(
+            msg.contains("Auto merge is not allowed for this repository"),
+            "msg: {msg}"
+        );
     }
 }
