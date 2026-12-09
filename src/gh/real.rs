@@ -606,7 +606,7 @@ fn pr_details_from_graphql(pr: GetPrInternalRepositoryPullRequest) -> Result<PrD
         body,
         labels: labels
             .and_then(|labels| labels.nodes)
-            .map(|nodes| {
+            .map_or_default(|nodes| {
                 nodes
                     .into_iter()
                     .flatten()
@@ -615,15 +615,14 @@ fn pr_details_from_graphql(pr: GetPrInternalRepositoryPullRequest) -> Result<PrD
                         node_id: label.id,
                     })
                     .collect::<Vec<Label>>()
-            })
-            .unwrap_or_default(),
+            }),
         auto_merge_request: auto_merge_request.map(TryInto::try_into).transpose()?,
         stack_auto_merge_request: stack_auto_merge_request
             .map(TryInto::try_into)
             .transpose()?,
         reviewers: review_requests
             .and_then(|requests| requests.nodes)
-            .map(|nodes| {
+            .map_or_default(|nodes| {
                 nodes
                     .into_iter()
                     .flatten()
@@ -643,8 +642,7 @@ fn pr_details_from_graphql(pr: GetPrInternalRepositoryPullRequest) -> Result<PrD
                             .ok()
                     })
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
     })
 }
 
