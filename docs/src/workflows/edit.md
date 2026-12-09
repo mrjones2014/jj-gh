@@ -11,9 +11,9 @@
 
 The buffer is YAML frontmatter followed by the PR body:
 
-```yaml
+```markdown
 ---
-# yaml-language-server: $schema=https://github.com/mrjones2014/jj-gh/releases/download/jj-gh-v0.3.9/frontmatter.schema.json
+# yaml-language-server: $schema=https://github.com/mrjones2014/jj-gh/releases/download/jj-gh-v0.3.11/frontmatter.schema.json
 title: "Add the feature"
 base: "master"
 labels: ["enhancement"]
@@ -22,6 +22,7 @@ draft: false
 auto_merge: false
 auto_merge_method: "merge"
 ---
+
 PR body goes here.
 ```
 

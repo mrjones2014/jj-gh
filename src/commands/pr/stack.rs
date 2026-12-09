@@ -952,7 +952,7 @@ pub(crate) fn print_stack_results(links: &PrLinks, results: &[ChainResult]) {
                 chain,
                 added
                     .iter()
-                    .map(|n| format!("#{n}"))
+                    .map(|&n| links.number(UI, n))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
