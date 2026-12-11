@@ -12,7 +12,7 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       - name: update GitHub GraphQL schema
         run: nix run .#fetch-schema
       - name: Create Pull Request

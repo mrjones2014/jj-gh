@@ -16,7 +16,7 @@ jobs:
       targets: ${{ steps.checks.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -32,7 +32,7 @@ jobs:
     steps:
       - uses: wimpysworld/nothing-but-nix@v12
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -58,7 +58,7 @@ jobs:
     steps:
       - uses: wimpysworld/nothing-but-nix@v12
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -96,7 +96,7 @@ jobs:
         with:
           fetch-depth: 0
           token: ${{ secrets.GH_PAT_TOKEN }}
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
