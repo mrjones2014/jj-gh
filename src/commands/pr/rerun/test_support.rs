@@ -373,6 +373,7 @@ impl Gh for FakeGh {
         _id: &str,
         _m: crate::config::AutoMergeMethod,
         _: bool,
+        _: Option<&str>,
     ) -> Result<()> {
         unimplemented!()
     }

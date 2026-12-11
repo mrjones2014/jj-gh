@@ -2,12 +2,14 @@ mutation EnableAutoMergeInternal(
   $prId: ID!
   $method: PullRequestMergeMethod!
   $includeStack: Boolean!
+  $expectedHeadOid: GitObjectID
 ) {
   enablePullRequestAutoMerge(
     input: {
       pullRequestId: $prId
       mergeMethod: $method
       includeStack: $includeStack
+      expectedHeadOid: $expectedHeadOid
     }
   ) {
     pullRequest {
