@@ -166,6 +166,7 @@ pub struct AutoMergeHeadMismatch {
 /// Returns `true` if `err` (or any cause in its chain) is an
 /// [`AutoMergeHeadMismatch`].
 #[must_use]
+#[inline]
 pub fn is_auto_merge_head_mismatch(err: &anyhow::Error) -> bool {
     err.chain()
         .any(<dyn std::error::Error + 'static>::is::<AutoMergeHeadMismatch>)

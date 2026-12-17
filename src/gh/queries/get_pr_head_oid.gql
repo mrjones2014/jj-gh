@@ -1,0 +1,9 @@
+query GetPrHeadOidInternal($prId: ID!) {
+  node(id: $prId) {
+    __typename
+    ... on PullRequest {
+      headRefOid
+      state
+    }
+  }
+}

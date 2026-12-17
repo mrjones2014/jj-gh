@@ -6,6 +6,7 @@ mod disable_auto_merge;
 mod enable_auto_merge;
 mod find_open_pr;
 mod get_pr;
+mod get_pr_head_oid;
 mod lookup_base;
 mod mark_ready_for_review;
 mod prs_with_ci_status;
@@ -29,6 +30,9 @@ pub use find_open_pr::{
 pub use get_pr::{
     GetPrInternal, GetPrInternalRepositoryPullRequest, GetPrResponseData, GetPrVariables,
     RequestedReviewer,
+};
+pub use get_pr_head_oid::{
+    GetPrHeadOidInternal, GetPrHeadOidResponseData, GetPrHeadOidVariables, PrHeadState,
 };
 pub use lookup_base::{LookupBaseInternal, LookupBaseResponseData, LookupBaseVariables};
 pub use mark_ready_for_review::{

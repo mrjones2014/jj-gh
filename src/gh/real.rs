@@ -11,11 +11,12 @@ use crate::{
             CreatePrInternal, CreatePrResponseData, CreatePrVariables, DisableAutoMergeInternal,
             DisableAutoMergeResponseData, DisableAutoMergeVariables, EnableAutoMergeInternal,
             EnableAutoMergeResponseData, EnableAutoMergeVariables, FindOpenPrInternal,
-            FindOpenPrResponseData, FindOpenPrVariables, GetPrInternal,
+            FindOpenPrResponseData, FindOpenPrVariables, GetPrHeadOidInternal,
+            GetPrHeadOidResponseData, GetPrHeadOidVariables, GetPrInternal,
             GetPrInternalRepositoryPullRequest, GetPrResponseData, GetPrVariables,
             LookupBaseInternal, LookupBaseResponseData, LookupBaseVariables,
             MarkReadyForReviewInternal, MarkReadyForReviewResponseData,
-            MarkReadyForReviewVariables, PrWithCiStatus, PrsWithCiStatusInternal,
+            MarkReadyForReviewVariables, PrHeadState, PrWithCiStatus, PrsWithCiStatusInternal,
             PrsWithCiStatusResponseData, PrsWithCiStatusVariables, PullRequestMergeMethod,
             PullRequestState, RemoveLabelsInternal, RemoveLabelsResponseData,
             RemoveLabelsVariables, RequestedReviewer, UpdatePrInternal, UpdatePrResponseData,
@@ -347,11 +348,17 @@ impl Gh for OctocrabGh {
             expected_head_oid: expected_head_oid.map(str::to_string),
         };
         let body = EnableAutoMergeInternal::build_query(vars);
-        self.octo
+        match self
+            .octo
             .graphql::<EnableAutoMergeResponseData>(&body)
             .await
-            .map_err(|e| map_auto_merge_error(e, expected_head_oid))?;
-        Ok(())
+        {
+            Ok(_) => Ok(()),
+            Err(err) => Err(map_auto_merge_error(err, expected_head_oid, || {
+                fetch_pr_head_state(&self.octo, pr_node_id)
+            })
+            .await),
+        }
     }
 
     async fn list_workflow_runs_for_sha(
@@ -819,51 +826,91 @@ fn humanize(e: octocrab::Error) -> anyhow::Error {
     }
 }
 
-/// Map errors from `enablePullRequestAutoMerge`, translating GraphQL
+async fn fetch_pr_head_state(octo: &Octocrab, pr_node_id: &str) -> Result<Option<PrHeadState>> {
+    let vars = GetPrHeadOidVariables {
+        pr_id: pr_node_id.to_string(),
+    };
+    let body = GetPrHeadOidInternal::build_query(vars);
+    let data = octo
+        .graphql::<GetPrHeadOidResponseData>(&body)
+        .await
+        .map_err(humanize)
+        .context("checking current PR head commit")?;
+    Ok(Option::<PrHeadState>::from(data))
+}
+
+/// Returns `true` when `e` is a GraphQL resolver error from the
+/// `enablePullRequestAutoMerge` mutation (as opposed to transport/HTTP errors
+/// or document/variable validation errors which carry no `path`).
+fn is_enable_auto_merge_graphql_error(e: &octocrab::Error) -> bool {
+    let octocrab::Error::Graphql { source, .. } = e else {
+        return false;
+    };
+    source.0.iter().any(|err| {
+        err.path.as_ref().is_some_and(|path| {
+            matches!(
+                path.first(),
+                Some(octocrab::GraphqlPathSegment::Path(field))
+                    if field == "enablePullRequestAutoMerge"
+            )
+        })
+    })
+}
+
+/// Map errors from `enablePullRequestAutoMerge`, translating
 /// `expectedHeadOid` mismatches into an actionable [`AutoMergeHeadMismatch`].
-fn map_auto_merge_error(e: octocrab::Error, expected_head_oid: Option<&str>) -> anyhow::Error {
+///
+/// GitHub's GraphQL API reports business-rule rejections of
+/// `enablePullRequestAutoMerge` with generic `type: "UNPROCESSABLE"` and
+/// prose-only messages (no machine-readable subcode, and `octocrab` only
+/// deserializes standard GraphQL error fields). Rather than matching error
+/// strings, we re-read the PR's live `headRefOid` and `state` by node ID when
+/// the mutation fails and `expected_head_oid` was supplied.
+async fn map_auto_merge_error<F, Fut>(
+    err: octocrab::Error,
+    expected_head_oid: Option<&str>,
+    fetch_head_state: F,
+) -> anyhow::Error
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<PrHeadState>>>,
+{
     if let Some(expected_head_oid) = expected_head_oid
-        && is_head_oid_mismatch_error(&e)
+        && is_enable_auto_merge_graphql_error(&err)
     {
-        return AutoMergeHeadMismatch {
-            expected_head_oid: expected_head_oid.to_string(),
+        match fetch_head_state().await {
+            Ok(Some(state))
+                if state.is_open && !state.head_oid.eq_ignore_ascii_case(expected_head_oid) =>
+            {
+                log::debug!(
+                    "enablePullRequestAutoMerge failed ({err}) and PR head moved from \
+                     {expected_head_oid} to {}",
+                    state.head_oid
+                );
+                return AutoMergeHeadMismatch {
+                    expected_head_oid: expected_head_oid.to_string(),
+                }
+                .into();
+            }
+            Ok(_) => {}
+            Err(check_err) => {
+                log::debug!(
+                    "could not re-check PR head OID after enablePullRequestAutoMerge error: \
+                     {check_err:#}"
+                );
+            }
         }
-        .into();
     }
-    humanize(e).context("enabling auto-merge")
-}
-
-fn is_head_oid_mismatch_error(e: &octocrab::Error) -> bool {
-    match e {
-        octocrab::Error::Graphql { source, .. } => source
-            .0
-            .iter()
-            .any(|err| is_head_oid_mismatch_message(&err.message)),
-        octocrab::Error::GitHub { source, .. } => is_head_oid_mismatch_message(&source.message),
-        _ => false,
-    }
-}
-
-fn is_head_oid_mismatch_message(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    let mentions_expected_head_oid =
-        lower.contains("expected head oid") || lower.contains("expectedheadoid");
-    let mentions_mismatch = lower.contains("match")
-        || lower.contains("modified")
-        || lower.contains("changed")
-        || lower.contains("stale");
-
-    (mentions_expected_head_oid && mentions_mismatch)
-        || lower.contains("head branch was modified")
-        || lower.contains("head oid does not match")
-        || lower.contains("head sha does not match")
-        || lower.contains("head commit does not match")
-        || lower.contains("expected branch to point to")
+    humanize(err).context("enabling auto-merge")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
 
     fn pr_with_owner(owner: Option<&str>) -> PrWithCiStatus {
         PrWithCiStatus {
@@ -989,12 +1036,12 @@ mod tests {
         assert_eq!(jobs[1].conclusion, None);
     }
 
-    fn graphql_error(message: &str) -> octocrab::Error {
+    fn graphql_error(message: &str, path: Option<&str>) -> octocrab::Error {
         octocrab::Error::Graphql {
             source: vec![octocrab::GraphqlError {
                 message: message.into(),
                 locations: None,
-                path: None,
+                path: path.map(|field| vec![octocrab::GraphqlPathSegment::Path(field.into())]),
                 extensions: None,
             }]
             .into(),
@@ -1002,47 +1049,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn head_oid_mismatch_matches_github_error_messages() {
-        for message in [
-            "expected head oid does not match the current head oid",
-            "Failed to add PR: expected head oid does not match current head oid",
-            "Expected head OID deadbeef does not match current head OID cafebabe",
-            "Head branch was modified. Review and try the merge again.",
-            "expectedHeadOid does not match the pull request head",
-            "Pull request head oid does not match expected",
-            "Expected branch to point to \"deadbeef\" but it did not.",
-        ] {
-            assert!(
-                is_head_oid_mismatch_message(message),
-                "expected mismatch detection for: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn head_oid_mismatch_ignores_unrelated_graphql_errors() {
-        for message in [
-            "Pull request Auto merge is not allowed for this repository",
-            "Pull request is in clean status",
-            "Pull request Protected branch rules not configured for this branch",
-            "Head branch is out of date. Review and try the merge again.",
-            "Variable $expectedHeadOid of type GitObjectID was provided invalid value",
-            "Merge queue is enabled for this branch",
-        ] {
-            assert!(
-                !is_head_oid_mismatch_message(message),
-                "unexpected mismatch detection for: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn map_auto_merge_error_translates_head_mismatch_when_oid_expected() {
+    #[tokio::test]
+    async fn map_auto_merge_error_detects_head_mismatch_from_live_head_oid() {
+        // Message wording is arbitrary; detection relies only on the live PR
+        // `headRefOid` differing from `expected_head_oid`.
         let err = map_auto_merge_error(
-            graphql_error("expected head oid does not match the current head oid"),
+            graphql_error(
+                "arbitrary unprocessable message",
+                Some("enablePullRequestAutoMerge"),
+            ),
             Some("deadbeef"),
-        );
+            || async {
+                Ok(Some(PrHeadState {
+                    head_oid: "cafebabe".into(),
+                    is_open: true,
+                }))
+            },
+        )
+        .await;
         assert!(crate::gh::is_auto_merge_head_mismatch(&err));
         let msg = format!("{err:#}");
         assert!(msg.contains("deadbeef"), "msg: {msg}");
@@ -1050,25 +1074,162 @@ mod tests {
         assert!(msg.contains("retry"), "msg: {msg}");
     }
 
-    #[test]
-    fn map_auto_merge_error_preserves_other_errors_and_omitted_oid() {
-        let omitted = map_auto_merge_error(
-            graphql_error("expected head oid does not match the current head oid"),
-            None,
-        );
-        assert!(!crate::gh::is_auto_merge_head_mismatch(&omitted));
-        assert!(format!("{omitted:#}").contains("enabling auto-merge"));
-
-        let unrelated = map_auto_merge_error(
-            graphql_error("Pull request Auto merge is not allowed for this repository"),
+    #[tokio::test]
+    async fn map_auto_merge_error_preserves_error_when_head_oid_unchanged() {
+        let err = map_auto_merge_error(
+            graphql_error(
+                "Pull request Auto merge is not allowed for this repository",
+                Some("enablePullRequestAutoMerge"),
+            ),
             Some("deadbeef"),
-        );
-        assert!(!crate::gh::is_auto_merge_head_mismatch(&unrelated));
-        let msg = format!("{unrelated:#}");
+            || async {
+                Ok(Some(PrHeadState {
+                    head_oid: "DEADBEEF".into(),
+                    is_open: true,
+                }))
+            },
+        )
+        .await;
+        assert!(!crate::gh::is_auto_merge_head_mismatch(&err));
+        let msg = format!("{err:#}");
         assert!(msg.contains("enabling auto-merge"), "msg: {msg}");
         assert!(
             msg.contains("Auto merge is not allowed for this repository"),
             "msg: {msg}"
         );
+    }
+
+    #[tokio::test]
+    async fn map_auto_merge_error_preserves_error_when_pr_is_not_open() {
+        let err = map_auto_merge_error(
+            graphql_error(
+                "Pull request is already merged",
+                Some("enablePullRequestAutoMerge"),
+            ),
+            Some("deadbeef"),
+            || async {
+                Ok(Some(PrHeadState {
+                    head_oid: "cafebabe".into(),
+                    is_open: false,
+                }))
+            },
+        )
+        .await;
+        assert!(!crate::gh::is_auto_merge_head_mismatch(&err));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Pull request is already merged"), "msg: {msg}");
+    }
+
+    #[tokio::test]
+    async fn map_auto_merge_error_preserves_original_error_when_lookup_fails_or_missing() {
+        let lookup_failed = map_auto_merge_error(
+            graphql_error(
+                "Pull request is in clean status",
+                Some("enablePullRequestAutoMerge"),
+            ),
+            Some("deadbeef"),
+            || async { Err(anyhow!("transient network failure")) },
+        )
+        .await;
+        assert!(!crate::gh::is_auto_merge_head_mismatch(&lookup_failed));
+        let msg = format!("{lookup_failed:#}");
+        assert!(
+            msg.contains("Pull request is in clean status"),
+            "msg: {msg}"
+        );
+
+        let missing_node = map_auto_merge_error(
+            graphql_error(
+                "Could not resolve to a node",
+                Some("enablePullRequestAutoMerge"),
+            ),
+            Some("deadbeef"),
+            || async { Ok(None) },
+        )
+        .await;
+        assert!(!crate::gh::is_auto_merge_head_mismatch(&missing_node));
+        let msg = format!("{missing_node:#}");
+        assert!(msg.contains("Could not resolve to a node"), "msg: {msg}");
+    }
+
+    #[tokio::test]
+    async fn map_auto_merge_error_skips_lookup_when_oid_omitted_or_non_mutation_error() {
+        let called = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&called);
+        let omitted = map_auto_merge_error(
+            graphql_error("some error", Some("enablePullRequestAutoMerge")),
+            None,
+            || async move {
+                flag.store(true, Ordering::SeqCst);
+                Ok(Some(PrHeadState {
+                    head_oid: "cafebabe".into(),
+                    is_open: true,
+                }))
+            },
+        )
+        .await;
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(!crate::gh::is_auto_merge_head_mismatch(&omitted));
+        assert!(format!("{omitted:#}").contains("enabling auto-merge"));
+
+        let flag = Arc::clone(&called);
+        let validation_error = map_auto_merge_error(
+            graphql_error(
+                "Variable $expectedHeadOid of type GitObjectID was provided invalid value",
+                None,
+            ),
+            Some("not-a-sha"),
+            || async move {
+                flag.store(true, Ordering::SeqCst);
+                Ok(Some(PrHeadState {
+                    head_oid: "cafebabe".into(),
+                    is_open: true,
+                }))
+            },
+        )
+        .await;
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(!crate::gh::is_auto_merge_head_mismatch(&validation_error));
+        assert!(
+            format!("{validation_error:#}").contains(
+                "Variable $expectedHeadOid of type GitObjectID was provided invalid value"
+            )
+        );
+
+        let flag = Arc::clone(&called);
+        let other_path_error = map_auto_merge_error(
+            graphql_error("some other error", Some("otherMutation")),
+            Some("deadbeef"),
+            || async move {
+                flag.store(true, Ordering::SeqCst);
+                Ok(Some(PrHeadState {
+                    head_oid: "cafebabe".into(),
+                    is_open: true,
+                }))
+            },
+        )
+        .await;
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(!crate::gh::is_auto_merge_head_mismatch(&other_path_error));
+
+        let flag = Arc::clone(&called);
+        let non_graphql_error = map_auto_merge_error(
+            octocrab::Error::Other {
+                source: Box::new(std::io::Error::other("network down")),
+                backtrace: std::backtrace::Backtrace::disabled(),
+            },
+            Some("deadbeef"),
+            || async move {
+                flag.store(true, Ordering::SeqCst);
+                Ok(Some(PrHeadState {
+                    head_oid: "cafebabe".into(),
+                    is_open: true,
+                }))
+            },
+        )
+        .await;
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(!crate::gh::is_auto_merge_head_mismatch(&non_graphql_error));
+        assert!(format!("{non_graphql_error:#}").contains("enabling auto-merge"));
     }
 }
