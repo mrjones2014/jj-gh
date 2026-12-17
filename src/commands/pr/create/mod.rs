@@ -992,12 +992,7 @@ async fn create_single_pr(
         pr_node_id: &created.node_id,
         before_label_ids: HashMap::new(),
         auto_merge_target: target,
-        auto_merge_pr: AutoMergeTarget::created(
-            created.number,
-            &created.node_id,
-            &created.html_url,
-            created.base_has_merge_queue,
-        ),
+        auto_merge_pr: AutoMergeTarget::from(&created),
         auto_merge_before: final_fm.auto_merge,
     };
     status.set_message("Applying PR metadata");
@@ -1017,10 +1012,7 @@ async fn create_single_pr(
         html_url: created.html_url.clone(),
         bookmark: Some(branch.clone()),
         auto_merge: Some(CreatedAutoMerge::new(
-            created.number,
-            &created.node_id,
-            &created.html_url,
-            created.base_has_merge_queue,
+            &created,
             final_fm.auto_merge.unwrap_or(AutoMergeMode::False),
             final_fm.auto_merge_method,
         )),
@@ -1311,7 +1303,13 @@ mod tests {
         async fn get_pr_diff(&self, _: &str, _: &str, _: u64) -> Result<String> {
             unimplemented!()
         }
-        async fn enable_auto_merge(&self, _: &str, _: AutoMergeMethod, _: bool) -> Result<()> {
+        async fn enable_auto_merge(
+            &self,
+            _: &str,
+            _: AutoMergeMethod,
+            _: bool,
+            _: Option<&str>,
+        ) -> Result<()> {
             unimplemented!()
         }
         fn local_pulls(

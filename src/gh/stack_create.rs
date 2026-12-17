@@ -679,7 +679,13 @@ mod tests {
         async fn get_pr_diff(&self, _: &str, _: &str, _: u64) -> Result<String> {
             unimplemented!()
         }
-        async fn enable_auto_merge(&self, _: &str, _: AutoMergeMethod, _: bool) -> Result<()> {
+        async fn enable_auto_merge(
+            &self,
+            _: &str,
+            _: AutoMergeMethod,
+            _: bool,
+            _: Option<&str>,
+        ) -> Result<()> {
             unimplemented!()
         }
         async fn local_pulls(

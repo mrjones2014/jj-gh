@@ -2,7 +2,7 @@ use crate::{
     cli::GlobalOpts,
     config::{AutoMergeMethod, AutoMergeMode},
     gh::{
-        AutoMergeRequest, Gh, PrDetails, pr_lookup::MissingPr, remote::Target,
+        AutoMergeRequest, Gh, PrCreated, PrDetails, pr_lookup::MissingPr, remote::Target,
         stack_create::is_open_unmerged,
     },
     model::Model,
@@ -12,6 +12,10 @@ use anyhow::{Context, Result, bail};
 use jj_gh_config_derive::subcommand_args;
 use std::collections::{HashMap, HashSet};
 
+fn non_empty(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 /// The subset of [`PrDetails`] needed to move an auto-merge request. Owned so
 /// the editor flow can build it for a freshly created PR as well as for a PR
 /// fetched from GitHub.
@@ -20,6 +24,9 @@ pub(crate) struct AutoMergeTarget {
     pub number: u64,
     pub graphql_node_id: String,
     pub html_url: String,
+    /// Fetched head commit SHA (`headRefOid`) to pass as `expectedHeadOid`
+    /// when enabling auto-merge on this PR.
+    pub head_sha: Option<String>,
     pub base_has_merge_queue: bool,
     pub stack_number: Option<u64>,
     pub auto_merge_request: Option<AutoMergeRequest>,
@@ -32,6 +39,7 @@ impl From<&PrDetails> for AutoMergeTarget {
             number: pr.number,
             graphql_node_id: pr.graphql_node_id.clone(),
             html_url: pr.html_url.clone(),
+            head_sha: non_empty(&pr.head_sha),
             base_has_merge_queue: pr.base_has_merge_queue,
             stack_number: pr.stack_number,
             auto_merge_request: pr.auto_merge_request.clone(),
@@ -40,19 +48,15 @@ impl From<&PrDetails> for AutoMergeTarget {
     }
 }
 
-impl AutoMergeTarget {
+impl From<&PrCreated> for AutoMergeTarget {
     /// A newly created PR has no requests and no stack links yet.
-    pub(crate) fn created(
-        number: u64,
-        graphql_node_id: &str,
-        html_url: &str,
-        base_has_merge_queue: bool,
-    ) -> Self {
+    fn from(created: &PrCreated) -> Self {
         Self {
-            number,
-            graphql_node_id: graphql_node_id.to_string(),
-            html_url: html_url.to_string(),
-            base_has_merge_queue,
+            number: created.number,
+            graphql_node_id: created.node_id.clone(),
+            html_url: created.html_url.clone(),
+            head_sha: non_empty(&created.head_sha),
+            base_has_merge_queue: created.base_has_merge_queue,
             stack_number: None,
             auto_merge_request: None,
             stack_auto_merge_request: None,
@@ -78,16 +82,9 @@ pub(crate) struct CreatedAutoMerge {
 }
 
 impl CreatedAutoMerge {
-    pub(crate) fn new(
-        number: u64,
-        node_id: &str,
-        html_url: &str,
-        base_has_merge_queue: bool,
-        mode: AutoMergeMode,
-        method: AutoMergeMethod,
-    ) -> Self {
+    pub(crate) fn new(created: &PrCreated, mode: AutoMergeMode, method: AutoMergeMethod) -> Self {
         Self {
-            target: AutoMergeTarget::created(number, node_id, html_url, base_has_merge_queue),
+            target: AutoMergeTarget::from(created),
             mode,
             method,
         }
@@ -230,10 +227,19 @@ async fn enable_auto_merge(
     auto_merge_method: AutoMergeMethod,
 ) -> Result<()> {
     let _status = crate::ui::status::push(format!("Enabling auto-merge on #{}", pr.number));
-    gh.enable_auto_merge(&pr.graphql_node_id, auto_merge_method, false)
-        .await
-        .inspect_err(|_| warn_if_merge_queue(pr.base_has_merge_queue))
-        .with_context(|| format!("enabling auto-merge on #{}", pr.number))?;
+    gh.enable_auto_merge(
+        &pr.graphql_node_id,
+        auto_merge_method,
+        false,
+        pr.head_sha.as_deref(),
+    )
+    .await
+    .inspect_err(|err| {
+        if !crate::gh::is_auto_merge_head_mismatch(err) {
+            warn_if_merge_queue(pr.base_has_merge_queue);
+        }
+    })
+    .with_context(|| format!("enabling auto-merge on #{}", pr.number))?;
 
     log::info!("Enabled auto-merge for PR #{}", pr.number);
     crate::ui::print_url(&pr.html_url);
@@ -377,10 +383,21 @@ async fn enable_stack(
         "Enabling whole-stack auto-merge through PR #{}",
         top.number
     ));
-    gh.enable_auto_merge(&top_details.graphql_node_id, method, true)
-        .await
-        .inspect_err(|_| warn_if_merge_queue(top_details.base_has_merge_queue))
-        .with_context(|| format!("enabling whole-stack auto-merge through PR #{}", top.number))?;
+    // `expectedHeadOid` guards only the selected mutation endpoint (`top_details`),
+    // not every PR below it in the stack.
+    gh.enable_auto_merge(
+        &top_details.graphql_node_id,
+        method,
+        true,
+        top_details.head_sha.as_deref(),
+    )
+    .await
+    .inspect_err(|err| {
+        if !crate::gh::is_auto_merge_head_mismatch(err) {
+            warn_if_merge_queue(top_details.base_has_merge_queue);
+        }
+    })
+    .with_context(|| format!("enabling whole-stack auto-merge through PR #{}", top.number))?;
 
     log::info!(
         "Enabled whole-stack auto-merge for stack #{stack_number} through PR #{}",
@@ -587,19 +604,21 @@ pub(crate) async fn apply_created_auto_merge(
         // through it. If that tip explicitly requested `false`, honoring the
         // whole-stack request would override its opt-out, so fall back to
         // `enable_below` through the highest PR that did ask for it.
-        let through_tip = if whole_stack.is_some() {
-            let tip = gh
-                .get_stack(&target.owner, &target.repo, stack_number)
+        let tip = if whole_stack.is_some() {
+            gh.get_stack(&target.owner, &target.repo, stack_number)
                 .await?
                 .pull_requests
                 .iter()
                 .rev()
                 .find(|member| is_open_unmerged(member))
-                .map(|member| member.number);
-            if tip.is_some_and(|tip| opted_out.contains(&tip)) {
+                .map(|member| member.number)
+        } else {
+            None
+        };
+        let through_tip = if whole_stack.is_some() {
+            if let Some(tip_number) = tip.filter(|t| opted_out.contains(t)) {
                 log::info!(
-                    "stack tip PR #{} requested `false`; enabling auto-merge through PR #{} instead",
-                    tip.expect("checked above"),
+                    "stack tip PR #{tip_number} requested `false`; enabling auto-merge through PR #{} instead",
                     highest.target.number
                 );
                 false
@@ -610,15 +629,15 @@ pub(crate) async fn apply_created_auto_merge(
             false
         };
 
-        let endpoint = if through_tip {
-            &whole_stack.expect("checked above").target
-        } else {
-            &highest.target
-        };
         if through_tip {
-            enable_stack(gh, target, endpoint, &requested).await?;
+            // If the stack tip was created in this run, pass its target so
+            // `enable_stack` reuses the head SHA returned by `create_pr`.
+            let endpoint = tip
+                .and_then(|tip_num| members.iter().find(|m| m.target.number == tip_num))
+                .unwrap_or_else(|| whole_stack.expect("checked above"));
+            enable_stack(gh, target, &endpoint.target, &requested).await?;
         } else {
-            enable_below(gh, target, endpoint, &requested).await?;
+            enable_below(gh, target, &highest.target, &requested).await?;
         }
     }
 
@@ -829,13 +848,16 @@ mod tests {
         }
     }
 
+    type EnabledCall = (String, AutoMergeMethod, bool, Option<String>);
+
     struct FakeGh {
         prs_by_number: HashMap<u64, PrDetails>,
         /// `head_spec` -> open PR number, for `find_open_pr`.
         open_prs: HashMap<String, u64>,
         stacks: HashMap<u64, crate::gh::PullRequestStack>,
         failing_enable: HashSet<String>,
-        enabled: Mutex<Vec<(String, AutoMergeMethod, bool)>>,
+        server_head_oids: HashMap<String, String>,
+        enabled: Mutex<Vec<EnabledCall>>,
         disabled: Mutex<Vec<(String, bool)>>,
     }
 
@@ -846,6 +868,7 @@ mod tests {
                 open_prs: HashMap::new(),
                 stacks: HashMap::new(),
                 failing_enable: HashSet::new(),
+                server_head_oids: HashMap::new(),
                 enabled: Mutex::new(Vec::new()),
                 disabled: Mutex::new(Vec::new()),
             }
@@ -870,12 +893,21 @@ mod tests {
             }
         }
 
+        fn with_server_head_oid(self, node_id: &str, head_oid: &str) -> Self {
+            let mut server_head_oids = self.server_head_oids.clone();
+            server_head_oids.insert(node_id.into(), head_oid.into());
+            Self {
+                server_head_oids,
+                ..self
+            }
+        }
+
         fn enabled_nodes(&self) -> Vec<String> {
             self.enabled
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(node, _, _)| node.clone())
+                .map(|(node, _, _, _)| node.clone())
                 .collect()
         }
     }
@@ -957,16 +989,29 @@ mod tests {
             pr_node_id: &str,
             method: AutoMergeMethod,
             include_stack: bool,
+            expected_head_oid: Option<&str>,
         ) -> impl Future<Output = Result<()>> {
-            self.enabled
-                .lock()
-                .unwrap()
-                .push((pr_node_id.to_string(), method, include_stack));
-            std::future::ready(if self.failing_enable.contains(pr_node_id) {
+            self.enabled.lock().unwrap().push((
+                pr_node_id.to_string(),
+                method,
+                include_stack,
+                expected_head_oid.map(str::to_string),
+            ));
+            let result = if self.failing_enable.contains(pr_node_id) {
                 Err(anyhow::anyhow!("GitHub rejected auto-merge"))
+            } else if let (Some(current), Some(expected)) = (
+                self.server_head_oids.get(pr_node_id).map(String::as_str),
+                expected_head_oid,
+            ) && current != expected
+            {
+                Err(crate::gh::AutoMergeHeadMismatch {
+                    expected_head_oid: expected.to_string(),
+                }
+                .into())
             } else {
                 Ok(())
-            })
+            };
+            std::future::ready(result)
         }
         async fn local_pulls(
             &self,
@@ -1283,7 +1328,12 @@ mod tests {
         assert_eq!(*gh.disabled.lock().unwrap(), vec![("node-2".into(), true)]);
         assert_eq!(
             *gh.enabled.lock().unwrap(),
-            vec![("node-3".into(), AutoMergeMethod::Squash, true)]
+            vec![(
+                "node-3".into(),
+                AutoMergeMethod::Squash,
+                true,
+                Some("sha3".into()),
+            )]
         );
     }
 
@@ -1327,7 +1377,12 @@ mod tests {
         assert_eq!(*gh.disabled.lock().unwrap(), vec![("node-3".into(), true)]);
         assert_eq!(
             *gh.enabled.lock().unwrap(),
-            vec![("node-3".into(), AutoMergeMethod::Rebase, true)]
+            vec![(
+                "node-3".into(),
+                AutoMergeMethod::Rebase,
+                true,
+                Some("sha3".into()),
+            )]
         );
     }
 
@@ -1370,8 +1425,18 @@ mod tests {
         assert_eq!(
             *gh.enabled.lock().unwrap(),
             vec![
-                ("node-20".into(), AutoMergeMethod::Merge, true),
-                ("node-21".into(), AutoMergeMethod::Merge, true),
+                (
+                    "node-20".into(),
+                    AutoMergeMethod::Merge,
+                    true,
+                    Some("sha20".into()),
+                ),
+                (
+                    "node-21".into(),
+                    AutoMergeMethod::Merge,
+                    true,
+                    Some("sha21".into()),
+                ),
             ]
         );
     }
@@ -1399,7 +1464,12 @@ mod tests {
         assert_eq!(*gh.disabled.lock().unwrap(), vec![("node-2".into(), true)]);
         assert_eq!(
             *gh.enabled.lock().unwrap(),
-            vec![("node-3".into(), AutoMergeMethod::Squash, true)]
+            vec![(
+                "node-3".into(),
+                AutoMergeMethod::Squash,
+                true,
+                Some("sha3".into()),
+            )]
         );
     }
 
@@ -1541,7 +1611,12 @@ mod tests {
         assert_eq!(*gh.disabled.lock().unwrap(), vec![("node-3".into(), true)]);
         assert_eq!(
             *gh.enabled.lock().unwrap(),
-            vec![("node-1".into(), AutoMergeMethod::Squash, false)]
+            vec![(
+                "node-1".into(),
+                AutoMergeMethod::Squash,
+                false,
+                Some("sha1".into()),
+            )]
         );
     }
 
@@ -1569,7 +1644,12 @@ mod tests {
         assert_eq!(*gh.disabled.lock().unwrap(), vec![("node-2".into(), true)]);
         assert_eq!(
             *gh.enabled.lock().unwrap(),
-            vec![("node-3".into(), AutoMergeMethod::Squash, true)]
+            vec![(
+                "node-3".into(),
+                AutoMergeMethod::Squash,
+                true,
+                Some("sha3".into()),
+            )]
         );
     }
 
@@ -1597,7 +1677,12 @@ mod tests {
         assert_eq!(*gh.disabled.lock().unwrap(), vec![("node-3".into(), true)]);
         assert_eq!(
             *gh.enabled.lock().unwrap(),
-            vec![("node-3".into(), AutoMergeMethod::Rebase, true)]
+            vec![(
+                "node-3".into(),
+                AutoMergeMethod::Rebase,
+                true,
+                Some("sha3".into()),
+            )]
         );
     }
 
@@ -1624,14 +1709,14 @@ mod tests {
         method: AutoMergeMethod,
         stack: Option<u64>,
     ) -> CreatedAutoMerge {
-        let mut request = CreatedAutoMerge::new(
+        let created = PrCreated {
             number,
-            &format!("node-{number}"),
-            &format!("https://github.com/o/r/pull/{number}"),
-            false,
-            mode,
-            method,
-        );
+            node_id: format!("node-{number}"),
+            html_url: format!("https://github.com/o/r/pull/{number}"),
+            head_sha: format!("sha{number}"),
+            base_has_merge_queue: false,
+        };
+        let mut request = CreatedAutoMerge::new(&created, mode, method);
         request.target.stack_number = stack;
         request
     }
@@ -1700,7 +1785,12 @@ mod tests {
 
         assert_eq!(
             *gh.enabled.lock().unwrap(),
-            vec![("node-3".into(), AutoMergeMethod::Merge, true)]
+            vec![(
+                "node-3".into(),
+                AutoMergeMethod::Merge,
+                true,
+                Some("sha3".into()),
+            )]
         );
         assert!(gh.disabled.lock().unwrap().is_empty());
     }
@@ -1721,7 +1811,12 @@ mod tests {
 
         assert_eq!(
             *gh.enabled.lock().unwrap(),
-            vec![("node-2".into(), AutoMergeMethod::Squash, false)]
+            vec![(
+                "node-2".into(),
+                AutoMergeMethod::Squash,
+                false,
+                Some("sha2".into()),
+            )]
         );
     }
 
@@ -1742,8 +1837,18 @@ mod tests {
         assert_eq!(
             *gh.enabled.lock().unwrap(),
             vec![
-                ("node-1".into(), AutoMergeMethod::Merge, false),
-                ("node-2".into(), AutoMergeMethod::Merge, false),
+                (
+                    "node-1".into(),
+                    AutoMergeMethod::Merge,
+                    false,
+                    Some("sha1".into()),
+                ),
+                (
+                    "node-2".into(),
+                    AutoMergeMethod::Merge,
+                    false,
+                    Some("sha2".into()),
+                ),
             ]
         );
     }
@@ -1770,7 +1875,12 @@ mod tests {
 
         assert_eq!(
             *gh.enabled.lock().unwrap(),
-            vec![("node-3".into(), AutoMergeMethod::Merge, true)]
+            vec![(
+                "node-3".into(),
+                AutoMergeMethod::Merge,
+                true,
+                Some("sha3".into()),
+            )]
         );
     }
 
@@ -1794,7 +1904,200 @@ mod tests {
         // veto, it only keeps that PR out of the endpoint role.
         assert_eq!(
             *gh.enabled.lock().unwrap(),
-            vec![("node-1".into(), AutoMergeMethod::Merge, false)]
+            vec![(
+                "node-1".into(),
+                AutoMergeMethod::Merge,
+                false,
+                Some("sha1".into()),
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn matching_expected_head_oid_succeeds_for_single_pr() {
+        let gh = FakeGh::new(vec![pr_details(1, false)]).with_server_head_oid("node-1", "sha1");
+
+        run(
+            &TestModel::without_git(&FakeJj::default(), &gh),
+            &args(&["1"]),
+        )
+        .await
+        .expect("matching expectedHeadOid should succeed");
+
+        assert_eq!(
+            *gh.enabled.lock().unwrap(),
+            vec![(
+                "node-1".into(),
+                AutoMergeMethod::Merge,
+                false,
+                Some("sha1".into()),
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn omits_expected_head_oid_when_head_sha_is_absent() {
+        let mut pr = pr_details(1, false);
+        pr.head_sha.clear();
+        let gh = FakeGh::new(vec![pr]).with_server_head_oid("node-1", "current-head");
+
+        run(
+            &TestModel::without_git(&FakeJj::default(), &gh),
+            &args(&["1"]),
+        )
+        .await
+        .expect("omitted expectedHeadOid should succeed");
+
+        assert_eq!(
+            *gh.enabled.lock().unwrap(),
+            vec![("node-1".into(), AutoMergeMethod::Merge, false, None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_head_oid_returns_actionable_error_for_single_pr() {
+        let gh =
+            FakeGh::new(vec![pr_details(1, false)]).with_server_head_oid("node-1", "sha1-newer");
+
+        let err = run(
+            &TestModel::without_git(&FakeJj::default(), &gh),
+            &args(&["1"]),
+        )
+        .await
+        .expect_err("stale expectedHeadOid should fail");
+
+        assert!(crate::gh::is_auto_merge_head_mismatch(&err));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("PR #1"), "msg: {msg}");
+        assert!(msg.contains("sha1"), "msg: {msg}");
+        assert!(msg.contains("changed"), "msg: {msg}");
+    }
+
+    #[tokio::test]
+    async fn stack_auto_merge_guards_selected_endpoint_head_oid() {
+        // When targeting PR #1 with `--stack`, GitHub's mutation runs on tip PR #3
+        // and only guards PR #3's head OID (not lower PR #1's).
+        let gh = FakeGh::new(vec![stacked_pr(1, 7), pr_details(3, false)])
+            .with_stack(stack(7, &[1, 2, 3]))
+            .with_server_head_oid("node-1", "sha1-moved")
+            .with_server_head_oid("node-3", "sha3");
+
+        run(
+            &TestModel::without_git(&FakeJj::default(), &gh),
+            &stack_args("1"),
+        )
+        .await
+        .expect("stack request should check tip PR #3's head OID");
+
+        assert_eq!(
+            *gh.enabled.lock().unwrap(),
+            vec![(
+                "node-3".into(),
+                AutoMergeMethod::Merge,
+                true,
+                Some("sha3".into()),
+            )]
+        );
+
+        // If tip PR #3 itself moved before the mutation, auto-merge fails clearly.
+        let stale_tip_gh = FakeGh::new(vec![stacked_pr(1, 7), pr_details(3, false)])
+            .with_stack(stack(7, &[1, 2, 3]))
+            .with_server_head_oid("node-3", "sha3-moved");
+
+        let err = run(
+            &TestModel::without_git(&FakeJj::default(), &stale_tip_gh),
+            &stack_args("1"),
+        )
+        .await
+        .expect_err("stale stack tip head OID should fail");
+        assert!(crate::gh::is_auto_merge_head_mismatch(&err));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("PR #3"), "msg: {msg}");
+        assert!(msg.contains("sha3"), "msg: {msg}");
+    }
+
+    #[tokio::test]
+    async fn created_stack_preserves_created_tip_head_oid_even_when_lower_pr_requested_all() {
+        // PR #1 asked for `all` and PR #2 (the stack tip) asked for `below`.
+        // The whole-stack mutation runs through PR #2 and must guard PR #2's
+        // `create_pr` head SHA, catching a push that landed before auto-merge.
+        let mut tip_after_push = pr_details(2, false);
+        tip_after_push.head_sha = "sha2-pushed-later".into();
+        let gh = FakeGh::new(vec![tip_after_push])
+            .with_stack(stack(7, &[1, 2]))
+            .with_server_head_oid("node-2", "sha2-pushed-later");
+
+        let err = apply_created(
+            &gh,
+            vec![
+                created_request(1, AutoMergeMode::All, AutoMergeMethod::Merge, Some(7)),
+                created_request(2, AutoMergeMode::Below, AutoMergeMethod::Merge, Some(7)),
+            ],
+            None,
+        )
+        .await
+        .expect_err("push to created stack tip before auto-merge should be rejected");
+
+        assert!(crate::gh::is_auto_merge_head_mismatch(&err));
+        assert_eq!(
+            *gh.enabled.lock().unwrap(),
+            vec![(
+                "node-2".into(),
+                AutoMergeMethod::Merge,
+                true,
+                Some("sha2".into()),
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn created_standalone_stale_head_oid_errors() {
+        let gh = FakeGh::new(vec![]).with_server_head_oid("node-1", "sha1-moved");
+        let err = apply_created(
+            &gh,
+            vec![created_request(
+                1,
+                AutoMergeMode::Infer,
+                AutoMergeMethod::Squash,
+                None,
+            )],
+            None,
+        )
+        .await
+        .expect_err("stale head OID on created PR should fail");
+
+        assert!(crate::gh::is_auto_merge_head_mismatch(&err));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("sha1"), "msg: {msg}");
+    }
+
+    #[tokio::test]
+    async fn editor_tip_change_detects_stale_head_oid() {
+        let pr = stacked_pr(3, 7);
+        let gh = FakeGh::new(vec![pr.clone()])
+            .with_stack(stack(7, &[1, 2, 3]))
+            .with_server_head_oid("node-3", "sha3-moved-while-editing");
+
+        let err = editor_change(
+            &gh,
+            &pr,
+            Some(AutoMergeMode::False),
+            Some(AutoMergeMode::All),
+            AutoMergeMethod::Squash,
+            false,
+        )
+        .await
+        .expect_err("head moving while editing stack tip should fail");
+
+        assert!(crate::gh::is_auto_merge_head_mismatch(&err));
+        assert_eq!(
+            *gh.enabled.lock().unwrap(),
+            vec![(
+                "node-3".into(),
+                AutoMergeMethod::Squash,
+                true,
+                Some("sha3".into()),
+            )]
         );
     }
 }

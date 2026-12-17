@@ -19,11 +19,7 @@ pub(super) fn emit<W: Write>(cmd: &Command, alias: &str, out: &mut W) -> Result<
 fn wrapper(alias: &str, subs: &[SubInfo]) -> String {
     let mut sub_lines = Vec::<String>::new();
     for sub in subs {
-        let desc = sub
-            .about
-            .as_deref()
-            .map(first_help_line)
-            .unwrap_or_default();
+        let desc = sub.about.as_deref().map_or_default(first_help_line);
         for n in std::iter::once(sub.name).chain(sub.aliases.iter().copied()) {
             sub_lines.push(format!("            '{n}:{}'", escape(&desc)));
         }
@@ -109,7 +105,7 @@ fn build_cases(subs: &[SubInfo]) -> String {
 fn arg_spec_lines(args: &[ArgInfo]) -> String {
     let mut lines = Vec::<String>::new();
     for a in args {
-        let desc = a.about.as_deref().map(first_help_line).unwrap_or_default();
+        let desc = a.about.as_deref().map_or_default(first_help_line);
         let value_suffix = if a.takes_value { "=" } else { "" };
         // `_arguments` syntax:
         //   long-only/short-only: `'--flag[desc]'`

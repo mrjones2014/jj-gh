@@ -20,6 +20,7 @@ mutation CreatePrInternal(
       id
       number
       url
+      headRefOid
       mergeQueue {
         id
       }
