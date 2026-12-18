@@ -502,6 +502,12 @@ type ArchiveRepositoryPayload {
     clientMutationId: String
     repository: Repository
 }
+type ArchivedEvent implements Node @docsCategory(name: "pulls") {
+    actor: Actor
+    createdAt: DateTime!
+    id: ID!
+    pullRequest: PullRequest
+}
 interface Assignable @docsCategory(name: "issues") {
     assignedActors(
         after: String
@@ -1956,14 +1962,24 @@ enum CopilotCodeReviewSeverityFilter @docsCategory(name: "copilot") {
     NO_FILTER
 }
 type CopilotCodeReviewSource @docsCategory(name: "pulls") {
+    contributorId: String
     kind: CopilotCodeReviewSourceKind!
     name: String!
     path: String
+    pluginName: String
+    scope: CopilotCodeReviewSourceScope
 }
 enum CopilotCodeReviewSourceKind @docsCategory(name: "pulls") {
+    CUSTOM_AGENT
     CUSTOM_INSTRUCTIONS
     MCP
     SKILL
+}
+enum CopilotCodeReviewSourceScope @docsCategory(name: "pulls") {
+    ENTERPRISE
+    ORGANIZATION
+    PLUGIN
+    REPOSITORY
 }
 type CopilotEndpoints @docsCategory(name: "copilot") {
     api: String!
@@ -12758,6 +12774,7 @@ type PullRequest implements Assignable &
   ): Hovercard!
     id: ID!
     includesCreatedEdit: Boolean!
+    isArchived: Boolean!
     isCrossRepository: Boolean!
     isDraft: Boolean!
     isInMergeQueue: Boolean!
@@ -13436,6 +13453,7 @@ union PullRequestTimelineItems @docsCategory(name: "pulls") =
   | AddedToProjectEvent
   | AddedToProjectV2Event
   | AddedToStackEvent
+  | ArchivedEvent
   | AssignedEvent
   | AutoMergeDisabledEvent
   | AutoMergeEnabledEvent
@@ -13505,6 +13523,7 @@ union PullRequestTimelineItems @docsCategory(name: "pulls") =
   | SubIssueRemovedEvent
   | SubscribedEvent
   | TransferredEvent
+  | UnarchivedEvent
   | UnassignedEvent
   | UnlabeledEvent
   | UnlockedEvent
@@ -19484,6 +19503,12 @@ input UnarchiveRepositoryInput {
 type UnarchiveRepositoryPayload {
     clientMutationId: String
     repository: Repository
+}
+type UnarchivedEvent implements Node @docsCategory(name: "pulls") {
+    actor: Actor
+    createdAt: DateTime!
+    id: ID!
+    pullRequest: PullRequest
 }
 type UnassignedEvent implements Node @docsCategory(name: "issues") {
     actor: Actor
