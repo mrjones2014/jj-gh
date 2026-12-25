@@ -7418,6 +7418,9 @@ type Mutation @docsCategory(name: "meta") {
     setOrganizationInteractionLimit(
         input: SetOrganizationInteractionLimitInput!
   ): SetOrganizationInteractionLimitPayload @docsCategory(name: "orgs")
+    setPullRequestStatus(
+        input: SetPullRequestStatusInput!
+  ): SetPullRequestStatusPayload @docsCategory(name: "pulls")
     setRepositoryCustomPropertyValues(
         input: SetRepositoryCustomPropertyValuesInput!
   ): SetRepositoryCustomPropertyValuesPayload @docsCategory(name: "repos")
@@ -12820,6 +12823,7 @@ type PullRequest implements Assignable &
         last: Int
   ): UserConnection!
     permalink: URI!
+    planningStatus: PlanningStatus
     potentialMergeCommit: Commit
     projectCards(
         after: String
@@ -12947,6 +12951,7 @@ type PullRequest implements Assignable &
     viewerCanMergeAsAdmin: Boolean!
     viewerCanReact: Boolean!
     viewerCanReopen: Boolean!
+    viewerCanSetPlanningStatus: Boolean!
     viewerCanSubscribe: Boolean!
     viewerCanUpdate: Boolean!
     viewerCanUpdateBranch: Boolean!
@@ -17731,6 +17736,15 @@ input SetOrganizationInteractionLimitInput {
 type SetOrganizationInteractionLimitPayload {
     clientMutationId: String
     organization: Organization
+}
+input SetPullRequestStatusInput {
+    clientMutationId: String
+    pullRequestId: ID! @possibleTypes(concreteTypes: ["PullRequest"])
+    statusId: ID! @possibleTypes(concreteTypes: ["PlanningStatus"])
+}
+type SetPullRequestStatusPayload {
+    clientMutationId: String
+    pullRequest: PullRequest
 }
 input SetRepositoryCustomPropertyValuesInput {
     clientMutationId: String
