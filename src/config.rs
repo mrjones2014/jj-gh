@@ -378,7 +378,8 @@ pub fn resolve(overrides: &impl Serialize) -> Result<Config> {
 /// all scopes). Returns a provider that contributes nothing when the command
 /// fails or the scope is unavailable (e.g. `--repo` outside any repo).
 fn jj_config_provider(scope: Option<&str>) -> JjConfProvider {
-    let mut argv = vec!["jj", "config", "list"];
+    let mut argv = crate::jj::jj_command();
+    argv.extend(["config", "list"]);
     argv.extend(scope);
     argv.push("jj-gh");
     let out = crate::proc::capture_sync(&argv);
@@ -400,7 +401,9 @@ fn stdout_to_string(out: Option<Vec<u8>>) -> Option<String> {
 /// config value) and `$VISUAL`/`$EDITOR` (below it) into `ui.editor` itself,
 /// so the captured value already carries jj's full editor precedence.
 fn jj_ui_editor_provider() -> UiEditorProvider {
-    let out = crate::proc::capture_sync(&["jj", "config", "list", UI_EDITOR_KEY]);
+    let mut argv = crate::jj::jj_command();
+    argv.extend(["config", "list", UI_EDITOR_KEY]);
+    let out = crate::proc::capture_sync(&argv);
     UiEditorProvider {
         contents: stdout_to_string(out),
     }

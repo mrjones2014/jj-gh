@@ -29,6 +29,9 @@ pub async fn dispatch(bin_name: &str) -> anyhow::Result<()> {
 
     let args = Cli::parse();
     let _logger = logging::init(args.global.resolve_log_levels())?;
+    if let Some(path) = args.repository {
+        jj::set_repository(path);
+    }
     let global = args.global;
     match args.command {
         Command::Pr { action } => commands::pr::dispatch(global, action).await?,

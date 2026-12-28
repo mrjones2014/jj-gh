@@ -8,6 +8,7 @@ use crate::util::EvalWithCfgFallback;
 use anyhow::Result;
 use serde::Deserialize;
 use std::path::Path;
+use std::sync::OnceLock;
 
 pub mod inject;
 pub mod real;
@@ -297,18 +298,56 @@ pub fn title_base_revset(rev: &str, base_rev: &str) -> String {
     format!("({base_rev})..({rev})")
 }
 
-/// Build a `jj` command line, prepending the program and the
-/// `--ignore-working-copy` flag shared by all our invocations.
+/// Value of `-R|--repository`, set once at startup.
+static REPOSITORY: OnceLock<String> = OnceLock::new();
+
+/// Make every later `jj` invocation operate on the repository at `path`.
+pub(crate) fn set_repository(path: String) {
+    REPOSITORY
+        .set(path)
+        .expect("the repository is only set once, at startup");
+}
+
+/// The repository passed with `-R|--repository`, if any.
+pub(crate) fn repository() -> Option<&'static str> {
+    REPOSITORY.get().map(String::as_str)
+}
+
+/// Start a `jj` command line: the program, plus `--repository` when the user
+/// passed one to us. Every `jj` invocation must be built from this.
+pub(crate) fn jj_command<'a>() -> Vec<&'a str> {
+    jj_command_for(repository())
+}
+
+fn jj_command_for(repository: Option<&str>) -> Vec<&str> {
+    let mut argv = vec!["jj"];
+    if let Some(path) = repository {
+        argv.extend(["--repository", path]);
+    }
+    argv
+}
+
+/// Build a `jj` command line from [`jj_command`], adding the
+/// `--ignore-working-copy` flag shared by the commands whose output we parse.
 pub(crate) fn jj_argv<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    ["jj", "--ignore-working-copy"]
-        .into_iter()
-        .chain(args.iter().copied())
-        .collect()
+    let mut command = jj_command();
+    command.push("--ignore-working-copy");
+    command.extend(args);
+    command
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repository_is_forwarded_to_jj() {
+        assert_eq!(jj_command_for(None), ["jj"]);
+        assert_eq!(
+            jj_command_for(Some("../my repo")),
+            ["jj", "--repository", "../my repo"]
+        );
+    }
 
     #[test]
     fn revset_with_stacked_base() {

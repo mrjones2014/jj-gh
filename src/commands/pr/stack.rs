@@ -504,9 +504,7 @@ async fn show_graph(args: &StackArgs, ctx: &Gathered) {
 
     let cfg = tmp.path().to_string_lossy().into_owned();
     let revset = format!("trunk() | trunk()..({})", ids.join("|"));
-    let cmd = [
-        "jj",
-        "--ignore-working-copy",
+    let cmd = crate::jj::jj_argv(&[
         "--config-file",
         &cfg,
         "log",
@@ -515,7 +513,7 @@ async fn show_graph(args: &StackArgs, ctx: &Gathered) {
         &revset,
         "-T",
         "pr_log",
-    ];
+    ]);
     if let Err(e) = crate::proc::stream_to_stderr(&cmd).await {
         log::debug!("could not render the jj log view: {e:#}");
     }

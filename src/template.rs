@@ -66,7 +66,7 @@ pub fn resolve_template_source<F: FileSystem>(
     }
 
     if let Some(p) = repo_layer.pr_create_template_file.as_deref() {
-        return TemplateSource::File(p.to_path_buf());
+        return TemplateSource::File(repo_root.join(p));
     }
 
     for candidate in [
@@ -168,6 +168,24 @@ mod tests {
 
     fn empty_layer() -> LayerTemplate {
         LayerTemplate::default()
+    }
+
+    #[test]
+    fn repo_layer_relative_file_resolves_against_repo_root() {
+        let mut repo = empty_layer();
+        repo.pr_create_template_file = Some(PathBuf::from("docs/pr.md"));
+
+        let choice = resolve_template_source(
+            &args(),
+            &repo,
+            &empty_layer(),
+            Path::new("/repo"),
+            &FakeFs::new(&[]),
+        );
+        assert_eq!(
+            choice,
+            TemplateSource::File(PathBuf::from("/repo/docs/pr.md"))
+        );
     }
 
     #[test]

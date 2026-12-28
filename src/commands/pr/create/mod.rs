@@ -18,6 +18,7 @@ use crate::{
 use anyhow::{Context, Result, anyhow, bail};
 use jj_gh_config_derive::subcommand_args;
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 mod title_picker;
 
@@ -1093,7 +1094,10 @@ async fn load_template_for(
     base: &str,
     head_branch: Option<&str>,
 ) -> Result<Option<String>> {
-    let repo_root = std::env::current_dir().context("could not read cwd")?;
+    let repo_root = match crate::jj::repository() {
+        Some(path) => PathBuf::from(path),
+        None => std::env::current_dir().context("could not read cwd")?,
+    };
     let fs = RealFs;
     let user_layer = config::user_layer_template()?;
     let repo_layer = config::repo_layer_template()?;

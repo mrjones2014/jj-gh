@@ -139,7 +139,8 @@ pub async fn run(model: &impl Model, args: &PrLogArgs) -> Result<()> {
 
     // Stream so jj sees a tty and emits color; capturing would strip it.
     let cfg = tmp.path().to_string_lossy().into_owned();
-    let mut cmd = Vec::<&str>::from(["jj", "--config-file", &cfg, "log"]);
+    let mut cmd = crate::jj::jj_command();
+    cmd.extend(["--config-file", &cfg, "log"]);
     if !user_set_template(jj_log_args) {
         cmd.extend(["-T", "pr_log"]);
     }

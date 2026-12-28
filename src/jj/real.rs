@@ -354,10 +354,7 @@ async fn run_jj(args: &[&str]) -> Result<Vec<u8>> {
 }
 
 fn log_jj_command(args: &[&str]) {
-    let display_args = ["jj", "--ignore-working-copy"]
-        .into_iter()
-        .chain(args.iter().copied());
-    log::debug!("running {}", shell_words::join(display_args));
+    log::debug!("running {}", shell_words::join(jj_argv(args)));
 }
 
 async fn run_jj_passthrough(args: &[&str]) -> Result<()> {
