@@ -22,4 +22,5 @@ Notes that apply across these commands:
 
 - Log output goes to `STDERR`; the command's final value (for example a PR URL or bookmark name) goes to `STDOUT`, so pipes stay clean.
 - Most commands accept PR numbers and/or jj revsets; a numeric argument is a PR number, anything else is resolved as a revset. A revset is looked up through the commits' local bookmarks.
+- `-R` / `--repository <path>` runs any command against another repository, as in `jj -R`. Other path arguments stay relative to the current directory.
 - Remote selection is shared: `--remote` for your own pushes/head lookups and `--upstream-remote` for the PR target in fork workflows. See [Configuration](../configuration.md) for the config keys and precedence.

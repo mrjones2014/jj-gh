@@ -172,15 +172,19 @@ impl<'a> ModelImpl<'a> {
     /// # Errors
     ///
     /// Propagates failures from git-store discovery.
-    pub async fn new(config: &'a Config, globals: &'a GlobalOpts) -> Result<Self> {
-        let repo = Rc::new(crate::jj::real::open_git_store().await?);
+    pub async fn new(
+        config: &'a Config,
+        globals: &'a GlobalOpts,
+        repository: Option<String>,
+    ) -> Result<Self> {
+        let repo = Rc::new(crate::jj::real::open_git_store(repository.as_deref()).await?);
         Ok(Self {
             config,
             globals,
             editor: TempfileEditor,
             gh: OnceCell::new(),
             git: RealGit::new(Rc::clone(&repo)),
-            jj: JjCli::from_repository(repo),
+            jj: JjCli::from_repository(repo, repository),
         })
     }
 }

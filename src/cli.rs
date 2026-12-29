@@ -29,6 +29,13 @@ pub struct Cli {
     #[command(flatten)]
     pub global: GlobalOptsInput,
 
+    /// Path to the jj repository to operate on, as in `jj -R`. Other path
+    /// arguments stay relative to the current directory. By default, jj
+    /// searches for the closest `.jj/` directory in an ancestor of the current
+    /// directory.
+    #[arg(short = 'R', long, value_name = "REPOSITORY", global = true, value_hint = clap::ValueHint::DirPath, help_heading = GLOBAL_OPTIONS_HEADING)]
+    pub repository: Option<String>,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -229,6 +236,19 @@ mod tests {
                 },
                 "argv {argv:?} should enable dependency logs"
             );
+        }
+    }
+
+    #[test]
+    fn repository_flag_works_before_and_after_the_subcommand() {
+        for argv in [
+            vec!["jj-gh", "-R", "../repo", "pr", "log"],
+            vec!["jj-gh", "pr", "-R", "../repo", "log"],
+            vec!["jj-gh", "pr", "log", "--repository", "../repo"],
+            vec!["jj-gh", "debug", "config", "--repository=../repo"],
+        ] {
+            let cli = Cli::try_parse_from(&argv).expect("Cli failed to parse");
+            assert_eq!(cli.repository.as_deref(), Some("../repo"), "argv {argv:?}");
         }
     }
 

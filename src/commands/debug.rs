@@ -16,21 +16,28 @@ use anyhow::Result;
 ///
 /// Returns an error from the underlying operation; for `auth` this means token
 /// resolution failed, for `rev`/`pr-lookup` the jj or GH read failed.
-pub async fn dispatch(global: GlobalOptsInput, action: DebugAction) -> Result<()> {
-    let (globals, config) = resolve_globals(global)?;
+pub async fn dispatch(
+    global: GlobalOptsInput,
+    repository: Option<String>,
+    action: DebugAction,
+) -> Result<()> {
+    let (globals, config) = resolve_globals(global, repository.as_deref())?;
     match action {
         DebugAction::Config => {
             println!("{config:#?}");
             Ok(())
         }
         DebugAction::Auth => check_auth(&globals, &config).await,
-        DebugAction::Rev { rev } => print_rev(&globals, &config, &rev).await,
-        DebugAction::PrLookup { rev } => print_pr_lookup(&globals, &config, &rev).await,
+        DebugAction::Rev { rev } => print_rev(&globals, &config, repository, &rev).await,
+        DebugAction::PrLookup { rev } => print_pr_lookup(&globals, &config, repository, &rev).await,
     }
 }
 
-fn resolve_globals(global: GlobalOptsInput) -> Result<(GlobalOpts, Config)> {
-    let config = config::resolve(&global)?;
+fn resolve_globals(
+    global: GlobalOptsInput,
+    repository: Option<&str>,
+) -> Result<(GlobalOpts, Config)> {
+    let config = config::resolve(&global, repository)?;
     let globals = GlobalOpts::resolve(global, &config);
     Ok((globals, config))
 }
@@ -41,7 +48,12 @@ async fn check_auth(globals: &GlobalOpts, config: &Config) -> Result<()> {
     Ok(())
 }
 
-async fn print_rev(globals: &GlobalOpts, _config: &Config, rev: &str) -> Result<()> {
+async fn print_rev(
+    globals: &GlobalOpts,
+    _config: &Config,
+    repository: Option<String>,
+    rev: &str,
+) -> Result<()> {
     let GlobalOpts {
         remote,
         upstream_remote,
@@ -51,7 +63,7 @@ async fn print_rev(globals: &GlobalOpts, _config: &Config, rev: &str) -> Result<
         gh_askpass: _,
         askpass_timeout_secs: _,
     } = globals;
-    let jj = JjCli::new().await?;
+    let jj = JjCli::new(repository).await?;
     let remote = jj.resolve_default_remote(remote).await?;
     let upstream_remote = crate::gh::remote::resolved_upstream_remote(upstream_remote);
 
@@ -94,7 +106,12 @@ async fn print_rev(globals: &GlobalOpts, _config: &Config, rev: &str) -> Result<
     Ok(())
 }
 
-async fn print_pr_lookup(globals: &GlobalOpts, config: &Config, rev: &str) -> Result<()> {
+async fn print_pr_lookup(
+    globals: &GlobalOpts,
+    config: &Config,
+    repository: Option<String>,
+    rev: &str,
+) -> Result<()> {
     let GlobalOpts {
         remote,
         upstream_remote,
@@ -104,7 +121,7 @@ async fn print_pr_lookup(globals: &GlobalOpts, config: &Config, rev: &str) -> Re
         gh_askpass: _,
         askpass_timeout_secs: _,
     } = globals;
-    let jj = JjCli::new().await?;
+    let jj = JjCli::new(repository).await?;
     let remote = jj.resolve_default_remote(remote).await?;
     let upstream_remote = crate::gh::remote::resolved_upstream_remote(upstream_remote);
     let token = auth::resolve_token(globals.gh_askpass.as_deref(), config).await?;

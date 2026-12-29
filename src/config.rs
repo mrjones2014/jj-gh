@@ -283,14 +283,14 @@ pub enum DefaultTitleSource {
 /// can stack additional providers (like `Serialized::defaults(&args)`) before
 /// calling [`extract`].
 #[must_use]
-pub fn load_figment() -> Figment {
+pub fn load_figment(repository: Option<&str>) -> Figment {
     // A single unscoped `jj config list jj-gh` returns the fully merged
     // subtree (user < repo < workspace, plus conf.d and `--config`), so the
     // main config path needs just one jj subprocess. The scoped queries below
     // exist only for the per-layer template split.
     let mut fig = defaults_figment()
-        .merge(jj_ui_editor_provider())
-        .merge(jj_config_provider(None));
+        .merge(jj_ui_editor_provider(repository))
+        .merge(jj_config_provider(repository, None));
     if let Some(p) = std::env::var_os("JJ_GH_EXTRA_CONFIG") {
         fig = fig.merge(JjConfProvider::from_file(PathBuf::from(p)));
     }
@@ -323,8 +323,8 @@ pub struct LayerTemplate {
 /// # Errors
 ///
 /// Returns an error if a layer's TOML cannot be parsed.
-pub fn user_layer_template() -> Result<LayerTemplate> {
-    extract_layer_template(vec![jj_config_provider(Some("--user"))])
+pub fn user_layer_template(repository: Option<&str>) -> Result<LayerTemplate> {
+    extract_layer_template(vec![jj_config_provider(repository, Some("--user"))])
 }
 
 /// Extract the PR-body template values defined in repo, workspace, or
@@ -334,10 +334,10 @@ pub fn user_layer_template() -> Result<LayerTemplate> {
 /// # Errors
 ///
 /// Returns an error if a layer's TOML cannot be parsed.
-pub fn repo_layer_template() -> Result<LayerTemplate> {
+pub fn repo_layer_template(repository: Option<&str>) -> Result<LayerTemplate> {
     let mut providers = vec![
-        jj_config_provider(Some("--repo")),
-        jj_config_provider(Some("--workspace")),
+        jj_config_provider(repository, Some("--repo")),
+        jj_config_provider(repository, Some("--workspace")),
     ];
     if let Some(p) = std::env::var_os("JJ_GH_EXTRA_CONFIG") {
         providers.push(JjConfProvider::from_file(PathBuf::from(p)));
@@ -369,16 +369,17 @@ pub fn extract(fig: &Figment) -> Result<Config> {
 ///
 /// Returns an error if a config layer cannot be read or the merged config
 /// cannot be extracted.
-pub fn resolve(overrides: &impl Serialize) -> Result<Config> {
-    let fig = load_figment().merge(Serialized::defaults(overrides));
+pub fn resolve(overrides: &impl Serialize, repository: Option<&str>) -> Result<Config> {
+    let fig = load_figment(repository).merge(Serialized::defaults(overrides));
     extract(&fig)
 }
 
 /// Query jj for the `jj-gh` subtree at a single scope (`None` = merged across
 /// all scopes). Returns a provider that contributes nothing when the command
 /// fails or the scope is unavailable (e.g. `--repo` outside any repo).
-fn jj_config_provider(scope: Option<&str>) -> JjConfProvider {
-    let mut argv = vec!["jj", "config", "list"];
+fn jj_config_provider(repository: Option<&str>, scope: Option<&str>) -> JjConfProvider {
+    let mut argv = crate::jj::jj_command(repository);
+    argv.extend(["config", "list"]);
     argv.extend(scope);
     argv.push("jj-gh");
     let out = crate::proc::capture_sync(&argv);
@@ -399,8 +400,10 @@ fn stdout_to_string(out: Option<Vec<u8>>) -> Option<String> {
 /// Query jj for its own editor setting. jj resolves `$JJ_EDITOR` (above the
 /// config value) and `$VISUAL`/`$EDITOR` (below it) into `ui.editor` itself,
 /// so the captured value already carries jj's full editor precedence.
-fn jj_ui_editor_provider() -> UiEditorProvider {
-    let out = crate::proc::capture_sync(&["jj", "config", "list", UI_EDITOR_KEY]);
+fn jj_ui_editor_provider(repository: Option<&str>) -> UiEditorProvider {
+    let mut argv = crate::jj::jj_command(repository);
+    argv.extend(["config", "list", UI_EDITOR_KEY]);
+    let out = crate::proc::capture_sync(&argv);
     UiEditorProvider {
         contents: stdout_to_string(out),
     }

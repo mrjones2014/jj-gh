@@ -28,26 +28,46 @@ fn json_object_template(fields: &[(&str, &str)]) -> String {
 /// reads share one handle.
 pub struct JjCli {
     repo: Rc<gix::Repository>,
+    repository: Option<String>,
 }
 
 impl JjCli {
     /// Resolve the git store via `jj git root` and open it with gix.
     /// Subsequent gix operations reuse the cached [`gix::Repository`].
+    /// Every `jj` invocation gets `repository` as its `--repository`.
     ///
     /// # Errors
     ///
     /// Propagates failures from `jj git root` or git store discovery.
-    pub async fn new() -> Result<Self> {
-        let repo = open_git_store().await?;
-        Ok(Self::from_repository(Rc::new(repo)))
+    pub async fn new(repository: Option<String>) -> Result<Self> {
+        let repo = open_git_store(repository.as_deref()).await?;
+        Ok(Self::from_repository(Rc::new(repo), repository))
     }
 
-    pub(crate) fn from_repository(repo: Rc<gix::Repository>) -> Self {
-        Self { repo }
+    pub(crate) fn from_repository(repo: Rc<gix::Repository>, repository: Option<String>) -> Self {
+        Self { repo, repository }
+    }
+
+    async fn run_jj(&self, args: &[&str]) -> Result<Vec<u8>> {
+        run_jj(self.repository(), args).await
+    }
+
+    async fn run_jj_strs(&self, args: &[String]) -> Result<Vec<u8>> {
+        let refs = args.iter().map(String::as_str).collect::<Vec<&str>>();
+        self.run_jj(&refs).await
+    }
+
+    async fn run_jj_passthrough(&self, args: &[&str]) -> Result<()> {
+        log_jj_command(self.repository(), args);
+        crate::proc::stream(&jj_argv(self.repository(), args)).await
     }
 }
 
 impl Jj for JjCli {
+    fn repository(&self) -> Option<&str> {
+        self.repository.as_deref()
+    }
+
     fn default_remote(&self) -> Result<Option<String>> {
         Ok(self
             .repo
@@ -74,17 +94,18 @@ impl Jj for JjCli {
             ("description", "description"),
             ("bookmarks", "bookmarks.map(|b| b.name())"),
         ]);
-        let stdout = run_jj(&[
-            "log",
-            "--no-graph",
-            "-r",
-            rev,
-            "--limit",
-            "1",
-            "-T",
-            &template,
-        ])
-        .await?;
+        let stdout = self
+            .run_jj(&[
+                "log",
+                "--no-graph",
+                "-r",
+                rev,
+                "--limit",
+                "1",
+                "-T",
+                &template,
+            ])
+            .await?;
         serde_json::from_slice(&stdout)
             .with_context(|| format!("could not parse jj log output for `{rev}`"))
     }
@@ -98,7 +119,9 @@ impl Jj for JjCli {
             ("bookmarks", "bookmarks.map(|b| b.name())"),
         ]);
         let template = format!(r#"{record} ++ "\n""#);
-        let stdout = run_jj(&["log", "--no-graph", "-r", revset, "-T", &template]).await?;
+        let stdout = self
+            .run_jj(&["log", "--no-graph", "-r", revset, "-T", &template])
+            .await?;
         std::str::from_utf8(&stdout)
             .context("jj log output is not UTF-8")?
             .lines()
@@ -114,17 +137,18 @@ impl Jj for JjCli {
         // Ignore bookmarks that are already in trunk. They cannot be the base
         // of an active PR stack.
         let revset = format!("heads(ancestors(({rev})-) & bookmarks() & ~::trunk())");
-        let stdout = run_jj(&[
-            "log",
-            "--no-graph",
-            "-r",
-            &revset,
-            "--limit",
-            "1",
-            "-T",
-            "json(bookmarks.map(|b| b.name()))",
-        ])
-        .await?;
+        let stdout = self
+            .run_jj(&[
+                "log",
+                "--no-graph",
+                "-r",
+                &revset,
+                "--limit",
+                "1",
+                "-T",
+                "json(bookmarks.map(|b| b.name()))",
+            ])
+            .await?;
         if stdout.is_empty() {
             return Ok(None);
         }
@@ -135,18 +159,19 @@ impl Jj for JjCli {
 
     async fn first_commit_description(&self, revset: &str) -> Result<String> {
         let _status = crate::ui::status::push("Reading commit description");
-        let stdout = run_jj(&[
-            "log",
-            "--no-graph",
-            "--reversed",
-            "-r",
-            revset,
-            "--limit",
-            "1",
-            "-T",
-            "description.first_line()",
-        ])
-        .await?;
+        let stdout = self
+            .run_jj(&[
+                "log",
+                "--no-graph",
+                "--reversed",
+                "-r",
+                revset,
+                "--limit",
+                "1",
+                "-T",
+                "description.first_line()",
+            ])
+            .await?;
         Ok(std::str::from_utf8(&stdout)
             .context("jj log output is not UTF-8")?
             .trim()
@@ -171,7 +196,9 @@ impl Jj for JjCli {
     ) -> Result<()> {
         let argv = push_argv(rev, bookmark, &remote, allow_private);
         let refs = argv.iter().map(String::as_str).collect::<Vec<&str>>();
-        run_jj_passthrough(&refs).await.context("pushing revision")
+        self.run_jj_passthrough(&refs)
+            .await
+            .context("pushing revision")
     }
 
     async fn push_bookmarks(
@@ -193,14 +220,14 @@ impl Jj for JjCli {
             argv.push("--allow-private".into());
         }
         let refs = argv.iter().map(String::as_str).collect::<Vec<&str>>();
-        run_jj_passthrough(&refs)
+        self.run_jj_passthrough(&refs)
             .await
             .with_context(|| format!("pushing {} bookmark(s) to `{remote}`", bookmarks.len()))
     }
 
     async fn private_commits_revset(&self) -> Result<Option<String>> {
         let _status = crate::ui::status::push("Reading jj config");
-        let Ok(stdout) = run_jj(&["config", "get", "git.private-commits"]).await else {
+        let Ok(stdout) = self.run_jj(&["config", "get", "git.private-commits"]).await else {
             return Ok(None);
         };
         let revset = std::str::from_utf8(&stdout)
@@ -212,17 +239,18 @@ impl Jj for JjCli {
 
     async fn trunk_branch(&self) -> Result<Option<String>> {
         let _status = crate::ui::status::push("Finding trunk branch");
-        let stdout = run_jj(&[
-            "log",
-            "--no-graph",
-            "-r",
-            "trunk()",
-            "--limit",
-            "1",
-            "-T",
-            "json(bookmarks.map(|b| b.name()))",
-        ])
-        .await?;
+        let stdout = self
+            .run_jj(&[
+                "log",
+                "--no-graph",
+                "-r",
+                "trunk()",
+                "--limit",
+                "1",
+                "-T",
+                "json(bookmarks.map(|b| b.name()))",
+            ])
+            .await?;
         if stdout.is_empty() {
             return Ok(None);
         }
@@ -234,17 +262,18 @@ impl Jj for JjCli {
     async fn remote_bookmark_sha(&self, bookmark: &str, remote: &str) -> Result<Option<String>> {
         let _status = crate::ui::status::push(format!("Checking remote bookmark {bookmark}"));
         let revset = format!("remote_bookmarks(exact:{bookmark:?}, remote=exact:{remote:?})");
-        let stdout = run_jj(&[
-            "log",
-            "--no-graph",
-            "-r",
-            &revset,
-            "--limit",
-            "1",
-            "-T",
-            "commit_id",
-        ])
-        .await?;
+        let stdout = self
+            .run_jj(&[
+                "log",
+                "--no-graph",
+                "-r",
+                &revset,
+                "--limit",
+                "1",
+                "-T",
+                "commit_id",
+            ])
+            .await?;
         let sha = std::str::from_utf8(&stdout)
             .context("jj log output is not UTF-8")?
             .trim()
@@ -253,7 +282,7 @@ impl Jj for JjCli {
     }
 
     async fn git_import(&self) -> Result<()> {
-        run_jj_passthrough(&["git", "import"])
+        self.run_jj_passthrough(&["git", "import"])
             .await
             .context("importing Git state")
     }
@@ -268,18 +297,20 @@ impl Jj for JjCli {
     ) -> Result<String> {
         let _status = crate::ui::status::push("Rendering template");
         let args = eval_template_argv(revset, template, config_file, reversed, color);
-        String::from_utf8(run_jj_strs(&args).await?).context("jj log output is not UTF-8")
+        String::from_utf8(self.run_jj_strs(&args).await?).context("jj log output is not UTF-8")
     }
 
     async fn diff(&self, revset: &str) -> Result<String> {
         let _status = crate::ui::status::push("Rendering diff");
-        let stdout = run_jj(&["diff", "--git", "-r", revset, "--color=never"]).await?;
+        let stdout = self
+            .run_jj(&["diff", "--git", "-r", revset, "--color=never"])
+            .await?;
         String::from_utf8(stdout).context("jj diff output is not UTF-8")
     }
 
     async fn pr_diff(&self, base_oid: &str, head_oid: &str) -> Result<String> {
         let _status = crate::ui::status::push("Rendering diff");
-        let stdout = run_jj_strs(&pr_diff_argv(base_oid, head_oid)).await?;
+        let stdout = self.run_jj_strs(&pr_diff_argv(base_oid, head_oid)).await?;
         String::from_utf8(stdout).context("jj diff output is not UTF-8")
     }
 
@@ -302,16 +333,17 @@ impl Jj for JjCli {
         // `commit_id()` on an absent target leaks jj's
         // `<Error: No Commit available>` literal into the JSON stream.
         let template = format!(r#"if(remote, "", if(normal_target, {record} ++ "\n", ""))"#);
-        let stdout = run_jj(&[
-            "bookmark",
-            "list",
-            "--tracked",
-            "--remote",
-            remote,
-            "-T",
-            &template,
-        ])
-        .await?;
+        let stdout = self
+            .run_jj(&[
+                "bookmark",
+                "list",
+                "--tracked",
+                "--remote",
+                remote,
+                "-T",
+                &template,
+            ])
+            .await?;
         let mut bookmarks = std::str::from_utf8(&stdout)
             .context("jj bookmark list output is not UTF-8")?
             .lines()
@@ -328,16 +360,16 @@ impl Jj for JjCli {
 
 /// Open the workspace's git store, located via `jj git root` so colocated
 /// and non-colocated workflows both work.
-pub(crate) async fn open_git_store() -> Result<gix::Repository> {
-    let git_root = git_root().await?;
+pub(crate) async fn open_git_store(repository: Option<&str>) -> Result<gix::Repository> {
+    let git_root = git_root(repository).await?;
     gix::open(&git_root).with_context(|| format!("opening git store at `{}`", git_root.display()))
 }
 
 /// Absolute path of the repository's git store, via `jj git root`. Run from
 /// a secondary workspace, this reports the primary workspace's store, so
 /// callers need no workspace resolution of their own.
-async fn git_root() -> Result<PathBuf> {
-    let stdout = run_jj(&["git", "root"]).await?;
+async fn git_root(repository: Option<&str>) -> Result<PathBuf> {
+    let stdout = run_jj(repository, &["git", "root"]).await?;
     let path = std::str::from_utf8(&stdout)
         .context("jj git root output is not UTF-8")?
         .trim()
@@ -348,26 +380,13 @@ async fn git_root() -> Result<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
-async fn run_jj(args: &[&str]) -> Result<Vec<u8>> {
-    log_jj_command(args);
-    crate::proc::capture(&jj_argv(args)).await
+async fn run_jj(repository: Option<&str>, args: &[&str]) -> Result<Vec<u8>> {
+    log_jj_command(repository, args);
+    crate::proc::capture(&jj_argv(repository, args)).await
 }
 
-fn log_jj_command(args: &[&str]) {
-    let display_args = ["jj", "--ignore-working-copy"]
-        .into_iter()
-        .chain(args.iter().copied());
-    log::debug!("running {}", shell_words::join(display_args));
-}
-
-async fn run_jj_passthrough(args: &[&str]) -> Result<()> {
-    log_jj_command(args);
-    crate::proc::stream(&jj_argv(args)).await
-}
-
-async fn run_jj_strs(args: &[String]) -> Result<Vec<u8>> {
-    let refs = args.iter().map(String::as_str).collect::<Vec<&str>>();
-    run_jj(&refs).await
+fn log_jj_command(repository: Option<&str>, args: &[&str]) {
+    log::debug!("running {}", shell_words::join(jj_argv(repository, args)));
 }
 
 /// Build the argv passed to `run_jj` for [`Jj::eval_template`]. Pure so it

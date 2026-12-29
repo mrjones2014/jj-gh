@@ -164,15 +164,22 @@ pub enum PrAction {
 /// Propagates errors from config loading, lazy auth resolution, jj/GitHub API
 /// calls, the editor round-trip, or any sub-handler (`create`, `fetch`,
 /// `auto-merge`).
-pub async fn dispatch(global: GlobalOptsInput, action: PrAction) -> Result<()> {
+pub async fn dispatch(
+    global: GlobalOptsInput,
+    repository: Option<String>,
+    action: PrAction,
+) -> Result<()> {
     let startup = crate::ui::status::push("Resolving workspace");
 
-    let config = config::resolve(&ConfigOverrides {
-        global: &global,
-        action: &action,
-    })?;
+    let config = config::resolve(
+        &ConfigOverrides {
+            global: &global,
+            action: &action,
+        },
+        repository.as_deref(),
+    )?;
     let globals = GlobalOpts::resolve(global, &config);
-    let model = ModelImpl::new(&config, &globals).await?;
+    let model = ModelImpl::new(&config, &globals, repository).await?;
     drop(startup);
     match action {
         PrAction::AutoMerge(input) => {
