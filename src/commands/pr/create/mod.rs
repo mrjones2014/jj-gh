@@ -1094,13 +1094,14 @@ async fn load_template_for(
     base: &str,
     head_branch: Option<&str>,
 ) -> Result<Option<String>> {
-    let repo_root = match crate::jj::repository() {
+    let repository = jj.repository();
+    let repo_root = match repository {
         Some(path) => PathBuf::from(path),
         None => std::env::current_dir().context("could not read cwd")?,
     };
     let fs = RealFs;
-    let user_layer = config::user_layer_template()?;
-    let repo_layer = config::repo_layer_template()?;
+    let user_layer = config::user_layer_template(repository)?;
+    let repo_layer = config::repo_layer_template(repository)?;
     match template::resolve_template_source(args, &repo_layer, &user_layer, &repo_root, &fs) {
         TemplateSource::None => Ok(None),
         TemplateSource::File(p) => template::load_template_file(&p, &fs),

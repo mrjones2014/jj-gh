@@ -29,14 +29,12 @@ pub async fn dispatch(bin_name: &str) -> anyhow::Result<()> {
 
     let args = Cli::parse();
     let _logger = logging::init(args.global.resolve_log_levels())?;
-    if let Some(path) = args.repository {
-        jj::set_repository(path);
-    }
     let global = args.global;
+    let repository = args.repository;
     match args.command {
-        Command::Pr { action } => commands::pr::dispatch(global, action).await?,
+        Command::Pr { action } => commands::pr::dispatch(global, repository, action).await?,
         Command::Config { action } => commands::config::dispatch(action)?,
-        Command::Debug { action } => commands::debug::dispatch(global, action).await?,
+        Command::Debug { action } => commands::debug::dispatch(global, repository, action).await?,
         Command::Completions {
             shell,
             jj_alias,

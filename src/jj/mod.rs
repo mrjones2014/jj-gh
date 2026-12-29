@@ -8,7 +8,6 @@ use crate::util::EvalWithCfgFallback;
 use anyhow::Result;
 use serde::Deserialize;
 use std::path::Path;
-use std::sync::OnceLock;
 
 pub mod inject;
 pub mod real;
@@ -33,6 +32,11 @@ pub struct PushedBookmark {
 }
 
 pub trait Jj {
+    /// The repository passed with `-R|--repository`, if any.
+    fn repository(&self) -> Option<&str> {
+        None
+    }
+
     /// Resolve the repository's default push remote, or `Ok(None)` when git
     /// cannot determine one (no `remote.pushDefault`, no branch tracking, and
     /// no `origin`). `Err` is reserved for genuine store-query failures.
@@ -298,28 +302,9 @@ pub fn title_base_revset(rev: &str, base_rev: &str) -> String {
     format!("({base_rev})..({rev})")
 }
 
-/// Value of `-R|--repository`, set once at startup.
-static REPOSITORY: OnceLock<String> = OnceLock::new();
-
-/// Make every later `jj` invocation operate on the repository at `path`.
-pub(crate) fn set_repository(path: String) {
-    REPOSITORY
-        .set(path)
-        .expect("the repository is only set once, at startup");
-}
-
-/// The repository passed with `-R|--repository`, if any.
-pub(crate) fn repository() -> Option<&'static str> {
-    REPOSITORY.get().map(String::as_str)
-}
-
 /// Start a `jj` command line: the program, plus `--repository` when the user
 /// passed one to us. Every `jj` invocation must be built from this.
-pub(crate) fn jj_command<'a>() -> Vec<&'a str> {
-    jj_command_for(repository())
-}
-
-fn jj_command_for(repository: Option<&str>) -> Vec<&str> {
+pub(crate) fn jj_command(repository: Option<&str>) -> Vec<&str> {
     let mut argv = vec!["jj"];
     if let Some(path) = repository {
         argv.extend(["--repository", path]);
@@ -329,8 +314,8 @@ fn jj_command_for(repository: Option<&str>) -> Vec<&str> {
 
 /// Build a `jj` command line from [`jj_command`], adding the
 /// `--ignore-working-copy` flag shared by the commands whose output we parse.
-pub(crate) fn jj_argv<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    let mut command = jj_command();
+pub(crate) fn jj_argv<'a>(repository: Option<&'a str>, args: &[&'a str]) -> Vec<&'a str> {
+    let mut command = jj_command(repository);
     command.push("--ignore-working-copy");
     command.extend(args);
     command
@@ -342,9 +327,9 @@ mod tests {
 
     #[test]
     fn repository_is_forwarded_to_jj() {
-        assert_eq!(jj_command_for(None), ["jj"]);
+        assert_eq!(jj_command(None), ["jj"]);
         assert_eq!(
-            jj_command_for(Some("../my repo")),
+            jj_command(Some("../my repo")),
             ["jj", "--repository", "../my repo"]
         );
     }

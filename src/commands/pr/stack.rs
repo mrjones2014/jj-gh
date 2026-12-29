@@ -190,7 +190,7 @@ async fn reconcile(model: &impl Model, args: &StackArgs) -> Result<()> {
     }
 
     let links = PrLinks::from_details(&ctx.pr_details);
-    show_graph(args, &ctx).await;
+    show_graph(model.jj(), args, &ctx).await;
     print_plan(&plan, &ctx.pr_details, &links, &ctx.existing_stacks);
     warn_auto_merge_cancelled(
         &stacks_blocked_by_auto_merge(&plan.chains, &ctx.pr_details, &ctx.existing_stacks),
@@ -478,7 +478,7 @@ async fn stale_pushes(
 /// Render the commits the plan is derived from, using `pr log`'s PR-annotated
 /// template. Best-effort: this is context for the reader, so a jj failure
 /// (an empty `trunk()`, say) just means no graph.
-async fn show_graph(args: &StackArgs, ctx: &Gathered) {
+async fn show_graph(jj: &impl Jj, args: &StackArgs, ctx: &Gathered) {
     let ids = ctx
         .shape
         .bases
@@ -504,16 +504,19 @@ async fn show_graph(args: &StackArgs, ctx: &Gathered) {
 
     let cfg = tmp.path().to_string_lossy().into_owned();
     let revset = format!("trunk() | trunk()..({})", ids.join("|"));
-    let cmd = crate::jj::jj_argv(&[
-        "--config-file",
-        &cfg,
-        "log",
-        "--no-pager",
-        "-r",
-        &revset,
-        "-T",
-        "pr_log",
-    ]);
+    let cmd = crate::jj::jj_argv(
+        jj.repository(),
+        &[
+            "--config-file",
+            &cfg,
+            "log",
+            "--no-pager",
+            "-r",
+            &revset,
+            "-T",
+            "pr_log",
+        ],
+    );
     if let Err(e) = crate::proc::stream_to_stderr(&cmd).await {
         log::debug!("could not render the jj log view: {e:#}");
     }
